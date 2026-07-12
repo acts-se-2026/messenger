@@ -19,7 +19,7 @@ jobs:
       - name: working directory change
         run:
         shell: bash
-        working-directory: ./scripts
+        working-directory: ./backend
 
       - name: restore dependencies
         run: dotnet restore
