@@ -7,6 +7,9 @@ jobs:
   linter:
     name: run linter
     runs-on: ubuntu-latest
+    permissions:
+      check: write
+      contents: read
     
     steps:
       - name: Check out Git repository
@@ -17,16 +20,12 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
-      - name: CD
-        run: cd backend
-        
-      - name: Selecting directory
-        run: ls
 
       - name: restore dependencies
-        run: dotnet restore
+        run: dotnet restore backend/
       
       - name: run linters
         uses: wearerequired/lint-action@v2
         with:
           dotnet_format: true
+          dotnet_format_dir: "backends"
