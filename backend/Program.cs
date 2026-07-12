@@ -50,7 +50,7 @@ app.MapDelete("/api/items/{id:int}", (int id) =>
     if (item is null) return Results.NotFound($"Item {id} not found.");
 
     items.Remove(item);
-    return Results.NoContent(); 
+    return Results.NoContent();
 });
 
 app.Run();
