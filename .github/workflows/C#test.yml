@@ -16,6 +16,9 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
+      
+      - name: Selecting directory
+        run: ls
 
       - name: restore dependencies
         run: dotnet restore
