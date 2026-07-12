@@ -8,7 +8,7 @@ jobs:
     name: run linter
     runs-on: ubuntu-latest
     permissions:
-      check: write
+      checks: write
       contents: read
     
     steps:
