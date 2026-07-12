@@ -16,11 +16,10 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
-      - name: CD
-        run: cd backend
-        
-      - name: Selecting directory
-        run: ls
+      - name: working directory change
+        run:
+        shell: bash
+        working-directory: ./scripts
 
       - name: restore dependencies
         run: dotnet restore
