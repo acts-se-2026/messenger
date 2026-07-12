@@ -1,0 +1,9 @@
+services:
+  messenger:
+    build: .
+    ports:
+      - "7123:7123"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - ConnectionStrings__Default=Data Source=/app/data/messagingapp.db
