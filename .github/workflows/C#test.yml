@@ -1,0 +1,26 @@
+name: C#_check
+
+on:
+  pull_request: 
+
+jobs:
+  linter:
+    name: run linter
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Check out Git repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: restore dependencies
+        run: dotnet restore
+      
+      - name: run linters
+        uses: wearerequired/lint-action@v2
+        with:
+          dotnet_format: true
