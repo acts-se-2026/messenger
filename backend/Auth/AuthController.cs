@@ -65,8 +65,8 @@ public class AuthController : ControllerBase
         var (token, expiresAt) = _tokenService.GenerateToken(user);
         return Ok(new AuthResponse(user.Id, user.Username, user.Email, token, expiresAt));
     }
-    
-    
+
+
     [HttpDelete("delete-account")]
     [Authorize]
     public async Task<IActionResult> DeleteAccount()
