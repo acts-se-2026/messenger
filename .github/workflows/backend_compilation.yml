@@ -26,4 +26,4 @@ jobs:
         run: dotnet restore backend/
       
       - name: build project
-        run: dotnet-build --configuration Release --no-restore
+        run: dotnet build --configuration Release --no-restore
