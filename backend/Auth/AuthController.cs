@@ -78,6 +78,9 @@ public class AuthController : ControllerBase
     }
 
 
+    
+
+
     [HttpDelete("delete-account")]
     [Authorize]
     public async Task<IActionResult> DeleteAccount()

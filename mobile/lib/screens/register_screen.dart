@@ -58,6 +58,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     passwordController.text
                   );
 
+                  if (!context.mounted) {
+                    return;
+                  }
+
                   if (success) {
                     Navigator.pushAndRemoveUntil(
                       context,
