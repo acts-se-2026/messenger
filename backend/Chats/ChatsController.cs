@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Backend.Data;
+using Backend.Hubs;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -13,10 +14,12 @@ namespace Backend.Chats;
 public class ChatsController : ControllerBase
 {
     private readonly AppDbContext _db;
+    private readonly IChatRealtimeNotifier _notifier;
 
-    public ChatsController(AppDbContext db)
+    public ChatsController(AppDbContext db, IChatRealtimeNotifier notifier)
     {
         _db = db;
+        _notifier = notifier;
     }
 
     private Guid GetUserId()
@@ -55,7 +58,7 @@ public class ChatsController : ControllerBase
                 c.ChatUsers.Select(cu => new UserDto(cu.User.Id, cu.User.Username)).ToList(),
                 lastMessage is null
                     ? null
-                    : new MessageDto(lastMessage.MessageId, lastMessage.ChatId, lastMessage.SenderId, lastMessage.Seq, lastMessage.Content)
+                    : new MessageDto(lastMessage.MessageId, lastMessage.ChatId, lastMessage.SenderId, lastMessage.Seq, lastMessage.Content, lastMessage.CreatedAt)
             );
         }).ToList();
 
@@ -67,8 +70,6 @@ public class ChatsController : ControllerBase
     public async Task<ActionResult<ChatDto>> CreateChat(CreateChatRequest request)
     {
         var userId = GetUserId();
-
-        System.Console.WriteLine("MANGO MANGO MANGO MANGO");
 
         // Always include the creator, even if the client forgot to
         var memberIds = request.UserIds.Append(userId).Distinct().ToList();
@@ -82,6 +83,7 @@ public class ChatsController : ControllerBase
 
         var chat = new Chat
         {
+            Id = Guid.NewGuid(),
             CreationTime = DateTime.UtcNow
         };
 
@@ -96,6 +98,11 @@ public class ChatsController : ControllerBase
             chat.Id,
             existingUsers.Select(u => new UserDto(u.Id, u.Username)).ToList(),
             null
+        );
+
+        await _notifier.ChatCreatedAsync(
+            memberIds,
+            dto
         );
 
         return Created($"/api/chats/{chat.Id}", dto);
@@ -120,7 +127,7 @@ public class ChatsController : ControllerBase
 
         var messages = await query
             .OrderBy(m => m.Seq)
-            .Select(m => new MessageDto(m.MessageId, m.ChatId, m.SenderId, m.Seq, m.Content))
+            .Select(m => new MessageDto(m.MessageId, m.ChatId, m.SenderId, m.Seq, m.Content, m.CreatedAt))
             .ToListAsync();
 
         return Ok(messages);
@@ -154,6 +161,23 @@ public class ChatsController : ControllerBase
         _db.ChatUsers.Add(new ChatUser { ChatId = id, UserId = request.UserId });
         await _db.SaveChangesAsync();
 
+        var user = await _db.Users.FirstOrDefaultAsync(user => user.Id == userId, CancellationToken.None);
+
+        if (user is null)
+        {
+            return NotFound("User not found.");
+        }
+
+        var recipientIds = chat.ChatUsers
+            .Select(chatUser => chatUser.UserId)
+            .ToList();
+
+        await _notifier.UserAddedAsync(
+            recipientIds,
+            id,
+            user.ToDto()
+        );
+
         return Created($"/api/chats/{id}/users/{request.UserId}", null);
     }
 
@@ -175,8 +199,19 @@ public class ChatsController : ControllerBase
         if (membership is null)
             return NotFound("Chat not found.");
 
+        List<Guid> recipientIds = await _db.ChatUsers
+            .Where(chatUser => chatUser.ChatId == id)
+            .Select(chatUser => chatUser.UserId)
+            .ToListAsync();
+
         _db.ChatUsers.Remove(membership);
         await _db.SaveChangesAsync();
+
+        await _notifier.UserRemovedAsync(
+            recipientIds,
+            id,
+            userId
+        );
 
         return NoContent();
     }
@@ -198,8 +233,18 @@ public class ChatsController : ControllerBase
         if (!requesterIsMember)
             return NotFound("Chat not found.");
 
+        List<Guid> recipientIds = await _db.ChatUsers
+            .Where(chatUser => chatUser.ChatId == id)
+            .Select(chatUser => chatUser.UserId)
+            .ToListAsync();
+
         _db.Chats.Remove(chat);
         await _db.SaveChangesAsync();
+
+        await _notifier.ChatDeletedAsync(
+            recipientIds,
+            id
+        );
 
         return NoContent();
     }

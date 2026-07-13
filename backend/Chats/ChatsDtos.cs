@@ -7,7 +7,8 @@ public record MessageDto(
     Guid ChatId,
     Guid SenderId,
     long Seq,
-    string Content
+    string Content,
+    DateTime CreatedAt
 );
 
 public record ChatDto(
@@ -19,3 +20,13 @@ public record ChatDto(
 public record CreateChatRequest(List<Guid> UserIds);
 
 public record AddUserRequest(Guid UserId);
+
+public record SendMessageRequest(
+    Guid ChatId,
+    string Content
+);
+
+public record SendMessageResult(
+    MessageDto Message,
+    IReadOnlyList<Guid> RecipientIds
+);

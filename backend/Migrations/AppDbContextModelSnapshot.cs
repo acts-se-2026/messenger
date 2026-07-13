@@ -26,6 +26,10 @@ namespace WebAPIClient.Migrations
                     b.Property<DateTime>("CreationTime")
                         .HasColumnType("TEXT");
 
+                    b.Property<long>("NextMessageSeq")
+                        .IsConcurrencyToken()
+                        .HasColumnType("INTEGER");
+
                     b.HasKey("Id");
 
                     b.ToTable("Chats");
@@ -57,6 +61,7 @@ namespace WebAPIClient.Migrations
 
                     b.Property<string>("Content")
                         .IsRequired()
+                        .HasMaxLength(4000)
                         .HasColumnType("TEXT");
 
                     b.Property<DateTime>("CreatedAt")

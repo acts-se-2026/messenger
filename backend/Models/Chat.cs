@@ -9,8 +9,8 @@ public class Chat
     public Guid Id { get; set; }
  
     public DateTime CreationTime { get; set; } = DateTime.UtcNow;
- 
-    // Navigation properties
+    [ConcurrencyCheck]
+    public long NextMessageSeq { get; set; }
     public List<ChatUser> ChatUsers { get; set; } = new();
     public List<Message> Messages { get; set; } = new();
 }
