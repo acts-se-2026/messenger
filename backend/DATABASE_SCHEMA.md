@@ -26,6 +26,7 @@ erDiagram
     int sender_id FK
     int seq
     string content
+    datetime send_time
   }
   TOKENS {
     string token PK
