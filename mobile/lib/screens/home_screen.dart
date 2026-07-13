@@ -37,11 +37,12 @@ class HomeScreen extends StatelessWidget {
 
     if (shouldLogout == true) {
       // TODO: Logout logic
+      await AuthService().logout();
+
       if (!context.mounted) {
         return;
       }
 
-      await AuthService().logout();
       _goToLogin(context);
     }
   }
