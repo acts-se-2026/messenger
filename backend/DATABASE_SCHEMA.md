@@ -17,11 +17,12 @@ erDiagram
     datetime creation_time
   }
   CHAT_USERS {
+    int id PK
     int chat_id FK
     int user_id FK
   }
   MESSAGES {
-    int message_id PK
+    int id PK
     int chat_id FK
     int sender_id FK
     int seq
