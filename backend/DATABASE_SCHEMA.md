@@ -30,7 +30,8 @@ erDiagram
     datetime send_time
   }
   TOKENS {
-    string token PK
+    int id PK
+    string token FK
     int user_id FK
     datetime created_at
     datetime expires_at
