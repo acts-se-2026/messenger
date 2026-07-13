@@ -18,6 +18,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
   @override
   void dispose() {
     usernameController.dispose();
+    emailController.dispose();
     passwordController.dispose();
     super.dispose();
   }
@@ -84,6 +85,21 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 },
                 child: const Text("Register")
               )
+            ),
+            SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                    onPressed: () {
+                      Navigator.pushAndRemoveUntil(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const LoginScreen()
+                        ),
+                        (route) => false
+                      );
+                    },
+                    child: const Text("Back to Login")
+                )
             )
           ]
         )

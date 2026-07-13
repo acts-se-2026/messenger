@@ -24,6 +24,23 @@ class AuthService {
 
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString("token", token);
+
+      if (data["userId"] != null) {
+        prefs.setString("userId", data["userId"]);
+      }
+
+      if (data["username"] != null) {
+        prefs.setString("username", data["username"]);
+      }
+
+      if (data["email"] != null) {
+        prefs.setString("email", data["email"]);
+      }
+
+      if (data["expiresAt"] != null) {
+        prefs.setString("expiresAt", data["expiresAt"]);
+      }
+
       return true;
     }
 
@@ -33,6 +50,10 @@ class AuthService {
   Future<void> logout() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove("token");
+    await prefs.remove("userId");
+    await prefs.remove("username");
+    await prefs.remove("email");
+    await prefs.remove("expiresAt");
   }
 
   Future<bool> register(String username, String email, String password) async {
@@ -45,7 +66,35 @@ class AuthService {
       }
     );
 
-    return response.statusCode == 200;
+    if (response.statusCode == 200) {
+      final data = jsonDecode(response.body);
+      final token = data["token"];
+
+      if (token != null) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString("token", token);
+
+        if (data["userId"] != null) {
+          prefs.setString("userId", data["userId"]);
+        }
+
+        if (data["username"] != null) {
+          prefs.setString("username", data["username"]);
+        }
+
+        if (data["email"] != null) {
+          prefs.setString("email", data["email"]);
+        }
+
+        if (data["expiresAt"] != null) {
+          prefs.setString("expiresAt", data["expiresAt"]);
+        }
+      }
+
+      return true;
+    }
+
+    return false;
   }
 
   Future<bool> deleteAccount() async {
@@ -60,6 +109,10 @@ class AuthService {
 
     if (response.statusCode == 200) {
       await prefs.remove("token");
+      await prefs.remove("userId");
+      await prefs.remove("username");
+      await prefs.remove("email");
+      await prefs.remove("expiresAt");
       return true;
     }
 

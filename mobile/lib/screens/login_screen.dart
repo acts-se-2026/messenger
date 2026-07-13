@@ -63,7 +63,6 @@ class LoginScreen extends StatelessWidget {
                 child: const Text("Login")
               )
             ),
-            const SizedBox(height: 10),
             SizedBox(
                 width: double.infinity,
                 child: ElevatedButton(
