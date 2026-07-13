@@ -51,19 +51,30 @@ public class AuthController : ControllerBase
         return Ok(new AuthResponse(user.Id, user.Username, user.Email, token, expiresAt));
     }
 
-    [HttpPost("login")]
-    public async Task<ActionResult<AuthResponse>> Login(LoginRequest request)
+    [HttpGet("login")]
+    public async Task<ActionResult<AuthResponse>> Login([FromQuery] LoginRequest request)
     {
         var user = await _db.Users.SingleOrDefaultAsync(u => u.Email == request.Email);
+
         if (user is null)
             return Unauthorized("Invalid email or password.");
 
-        var result = _passwordHasher.VerifyHashedPassword(user, user.PasswordHash, request.Password);
+        var result = _passwordHasher.VerifyHashedPassword(
+            user,
+            user.PasswordHash,
+            request.Password);
+
         if (result == PasswordVerificationResult.Failed)
             return Unauthorized("Invalid email or password.");
 
         var (token, expiresAt) = _tokenService.GenerateToken(user);
-        return Ok(new AuthResponse(user.Id, user.Username, user.Email, token, expiresAt));
+
+        return Ok(new AuthResponse(
+            user.Id,
+            user.Username,
+            user.Email,
+            token,
+            expiresAt));
     }
 
 

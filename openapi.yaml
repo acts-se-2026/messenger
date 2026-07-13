@@ -32,20 +32,18 @@ paths:
               schema:
                 $ref: '#/components/schemas/AuthResponse'
   /api/Auth/login:
-    post:
+    get:
       tags:
         - Auth
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/LoginRequest'
-          text/json:
-            schema:
-              $ref: '#/components/schemas/LoginRequest'
-          application/*+json:
-            schema:
-              $ref: '#/components/schemas/LoginRequest'
+      parameters:
+        - name: Email
+          in: query
+          schema:
+            type: string
+        - name: Password
+          in: query
+          schema:
+            type: string
       responses:
         '200':
           description: OK
@@ -87,16 +85,6 @@ components:
           type: string
           format: date-time
       additionalProperties: false
-    LoginRequest:
-      type: object
-      properties:
-        email:
-          type: string
-          nullable: true
-        password:
-          type: string
-          nullable: true
-      additionalProperties: false
     RegisterRequest:
       type: object
       properties:
@@ -110,3 +98,11 @@ components:
           type: string
           nullable: true
       additionalProperties: false
+  securitySchemes:
+    Bearer:
+      type: apiKey
+      description: 'Enter your JWT token like this: Bearer {your token}'
+      name: Authorization
+      in: header
+security:
+  - Bearer: [ ]
