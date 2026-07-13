@@ -2,6 +2,8 @@ name: frontend test
 
 on:
   pull_request:
+    paths:
+      'mobile/**'
 
 jobs:
   linter:

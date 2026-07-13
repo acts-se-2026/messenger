@@ -2,6 +2,8 @@ name: backend test
 
 on:
   pull_request:
+    paths:
+      'backend/**'
 
 jobs:
   linter:
