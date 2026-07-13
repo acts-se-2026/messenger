@@ -11,6 +11,7 @@ erDiagram
   USERS {
     int id PK
     string username
+    string encrypted_password
   }
   CHATS {
     int id PK
@@ -31,7 +32,7 @@ erDiagram
   }
   TOKENS {
     int id PK
-    string token FK
+    string token
     int user_id FK
     datetime created_at
     datetime expires_at
