@@ -46,8 +46,167 @@ paths:
       responses:
         '200':
           description: OK
-
+  /api/chats:
+    get:
+      tags:
+        - Chats
+      summary: "Get a list of the authenticated user's chats"
+      parameters:
+        - $ref: '#/components/parameters/TokenHeader'
+      responses:
+        '200':
+          description: 'OK'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Chat'
+        '401':
+          description: 'Unauthorized'
+        '404':
+          description: 'Chat not found'
+    post:
+      tags:
+        - Chats
+      summary: 'Create a new chat'
+      parameters:
+        - $ref: '#/components/parameters/TokenHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userIds]
+              properties:
+                userIds:
+                  type: array
+                  items:
+                    type: integer
+                    format: int64
+      responses:
+        '201': 
+          description: 'Created'
+        '401':
+          description: 'Unauthorized'
+  /api/chats/{id}/messages:
+    get:
+      tags:
+        - Chats
+      summary: "Gets chat messages after a certain seq number"
+      parameters:
+        - $ref: '#/components/parameters/TokenHeader'
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - name: after
+          in: query
+          required: false
+          description: "Return only messages with seq greater than this value, 
+            if not added then should return full message history, format: /api/chats/5/messages?after=4810"
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 'OK'
+          content:
+            application/json: 
+              schema:
+                type: array
+                items:
+                  '$ref': '#/components/schemas/Message'      
+        '401':
+          description: 'Unauthorized'
+        '404':
+          description: 'Chat not found'
+  /api/chats/{id}/users:
+    post:
+      tags:
+        - Chats
+      summary: 'Adds new chatter to chat'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - $ref: '#/components/parameters/TokenHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId]
+              properties:
+                userId:
+                  type: integer
+                  format: int64
+      responses:
+        '201': 
+          description: 'Created'
+        '401':
+          description: 'Unauthorized'
+  /api/chats/{id}/users/{userId}:
+    delete:
+      tags:
+        - Chats
+      summary: 'Remove user from chat'
+      parameters: 
+        - $ref: '#/components/parameters/TokenHeader'
+        - name: id
+          in: path
+          required: true
+          schema: 
+            type: integer
+            format: int64
+        - name: userId
+          in: path
+          required: true
+          schema: 
+            type: integer
+            format: int64
+      responses: 
+        '204':
+          description: 'OK'
+        '401':
+          description: 'Unauthorized'
+        '404':
+          description: 'Chat not found'
+  /api/chats/{id}:
+    delete:
+      tags:
+        - Chats
+      summary: 'Delete chat'
+      parameters: 
+        - $ref: '#/components/parameters/TokenHeader'
+        - name: id
+          in: path
+          required: true
+          schema: 
+            type: integer
+            format: int64
+      responses: 
+        '204':
+          description: 'OK'
+        '401':
+          description: 'Unauthorized'
+        '404':
+          description: 'Chat not found'
 components:
+  parameters:
+    TokenHeader:
+      name: token
+      in: header
+      required: true
+      schema:
+        type: string
   securitySchemes:
     BearerAuth:
       type: http
@@ -98,3 +257,43 @@ components:
           type: string
           nullable: true
       additionalProperties: false
+    Chat:
+      type: object
+      required: [id, chatters]
+      properties:
+        id:
+          type: integer
+          format: int64
+        chatters:
+          type: array
+          items:
+            $ref: '#/components/schemas/User'
+        lastMessage:
+          $ref: '#/components/schemas/Message'
+    User:
+      type: object
+      required: [id, username]
+      properties:
+        id:
+          type: integer
+          format: int64
+        username:
+          type: string
+    Message:
+      type: object
+      required: [message_id, sender_id, chat_id, seq, content]
+      properties:
+        sender_id:
+          type: integer
+          format: int64
+        chat_id:
+          type: integer
+          format: int64
+        seq:
+          type: integer
+          format: int64
+        content:
+          type: string
+        message_id:
+          type: integer
+          format: int64
