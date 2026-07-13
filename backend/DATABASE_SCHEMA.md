@@ -1,3 +1,6 @@
+# Database schema
+
+```mermaid
 erDiagram
   USERS ||--o{ CHAT_USERS : joins
   CHATS ||--o{ CHAT_USERS : includes
@@ -8,7 +11,6 @@ erDiagram
   USERS {
     int id PK
     string username
-    string password
   }
   CHATS {
     int id PK
@@ -31,3 +33,4 @@ erDiagram
     datetime created_at
     datetime expires_at
   }
+```
