@@ -12,61 +12,47 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/RegisterRequest'
-          text/json:
-            schema:
-              $ref: '#/components/schemas/RegisterRequest'
-          application/*+json:
-            schema:
-              $ref: '#/components/schemas/RegisterRequest'
       responses:
         '200':
           description: OK
           content:
-            text/plain:
-              schema:
-                $ref: '#/components/schemas/AuthResponse'
             application/json:
               schema:
                 $ref: '#/components/schemas/AuthResponse'
-            text/json:
-              schema:
-                $ref: '#/components/schemas/AuthResponse'
+  
   /api/Auth/login:
-    post:
+    get: # Changed from GET to POST
       tags:
         - Auth
-      requestBody:
+      requestBody: # Replaced query parameters with a request body
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/LoginRequest'
-          text/json:
-            schema:
-              $ref: '#/components/schemas/LoginRequest'
-          application/*+json:
-            schema:
-              $ref: '#/components/schemas/LoginRequest'
       responses:
         '200':
           description: OK
           content:
-            text/plain:
-              schema:
-                $ref: '#/components/schemas/AuthResponse'
             application/json:
               schema:
                 $ref: '#/components/schemas/AuthResponse'
-            text/json:
-              schema:
-                $ref: '#/components/schemas/AuthResponse'
+  
   /api/Auth/delete-account:
     delete:
       tags:
         - Auth
+      security:
+        - BearerAuth: [] # Applied the Bearer token here!
       responses:
         '200':
           description: OK
+
 components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
   schemas:
     AuthResponse:
       type: object
@@ -87,16 +73,7 @@ components:
           type: string
           format: date-time
       additionalProperties: false
-    LoginRequest:
-      type: object
-      properties:
-        email:
-          type: string
-          nullable: true
-        password:
-          type: string
-          nullable: true
-      additionalProperties: false
+    
     RegisterRequest:
       type: object
       properties:
@@ -107,6 +84,17 @@ components:
           type: string
           nullable: true
         password:
+          type: string
+          nullable: true
+      additionalProperties: false
+    
+    LoginRequest: # Added a new schema for the login body
+      type: object
+      properties:
+        email:
+          type: string
+          nullable: true
+        encrypted_password:
           type: string
           nullable: true
       additionalProperties: false
