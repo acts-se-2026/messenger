@@ -63,17 +63,21 @@ class LoginScreen extends StatelessWidget {
                 child: const Text("Login")
               )
             ),
-            TextButton(
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (context) => const RegisterScreen()
-                  )
-                );
-              },
-              child: const Text("Register")
-            )
+            const SizedBox(height: 30),
+            SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                    onPressed: () {
+                      Navigator.pushReplacement(
+                          context,
+                          MaterialPageRoute(
+                              builder: (_) => const RegisterScreen()
+                          )
+                      );
+                    },
+                    child: const Text("Register")
+                )
+            ),
           ]
         )
       )
