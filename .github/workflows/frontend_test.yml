@@ -3,7 +3,7 @@ name: frontend test
 on:
   pull_request:
     paths:
-      'mobile/**'
+      '**.dart'
 
 jobs:
   linter:

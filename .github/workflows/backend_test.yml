@@ -3,7 +3,7 @@ name: backend test
 on:
   pull_request:
     paths:
-      'backend/**'
+      '**.cs'
 
 jobs:
   linter:
