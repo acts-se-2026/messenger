@@ -1,0 +1,33 @@
+erDiagram
+  USERS ||--o{ CHAT_USERS : joins
+  CHATS ||--o{ CHAT_USERS : includes
+  CHATS ||--o{ MESSAGES : contains
+  USERS ||--o{ MESSAGES : sends
+  USERS ||--o{ TOKENS : owns
+
+  USERS {
+    int id PK
+    string username
+    string password
+  }
+  CHATS {
+    int id PK
+    datetime creation_time
+  }
+  CHAT_USERS {
+    int chat_id FK
+    int user_id FK
+  }
+  MESSAGES {
+    int message_id PK
+    int chat_id FK
+    int sender_id FK
+    int seq
+    string content
+  }
+  TOKENS {
+    string token PK
+    int user_id FK
+    datetime created_at
+    datetime expires_at
+  }
