@@ -1,85 +1,112 @@
-openapi: 3.1.0
+openapi: 3.0.1
 info:
-  title: Untitled Unmastered Messenger - OpenAPI 3.1
-  description: |-
-    Still doesn't have a name, also I don't know if I did this right
-  version: '0.1.0'
-server:
-  url: http://api.example.com
+  title: 'WebAPIClient, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null'
+  version: '1.0'
 paths:
-  /users:
-    get: 
-      summary:
-        Return a token when succsessfully logging in
-      parameters:
-        - name: username
-          in: header
-          description: 'Username'
-          required: true
-          schema:
-            type: string
-        - name: password
-          in: header
-          description: 'Is hashed, obviously'
-          required: true
-          schema:
-            type: string
+  /api/Auth/register:
+    post:
+      tags:
+        - Auth
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+          text/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+          application/*+json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
       responses:
         '200':
-          description: successful operation
+          description: OK
           content:
+            text/plain:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
             application/json:
               schema:
-                $ref: '#/components/schemas/Token'
-        '404':
-          description: User not found
+                $ref: '#/components/schemas/AuthResponse'
+            text/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+  /api/Auth/login:
     post:
-      summary:
-        Register a new user
-      paramteres:
-        - name: token
-          in: header
-          description: 'The token given to the user after logging in'
-          required: true
-          schema:
-            type: string
-        - name: username
-          in: header
-          description: 'The username of the given user'
-          required: true
-          schema:
-            type: string
+      tags:
+        - Auth
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+          text/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+          application/*+json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
       responses:
         '200':
-          description: 'User Registered'
-        '400':
-          description: 'Invalid Input'
+          description: OK
+          content:
+            text/plain:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+            text/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+  /api/Auth/delete-account:
     delete:
-      summary:
-        Delete a user
-      parameters:
-      - name: token
-        in: header
-        description: 'The token given to the user after logging in'
-        required: true
-        schema:
-          type: string
-      - name: username
-        in: header
-        description: 'The username of the given user'
-        required: true
-        schema:
-          type: string
-components: 
+      tags:
+        - Auth
+      responses:
+        '200':
+          description: OK
+components:
   schemas:
-    User:
+    AuthResponse:
       type: object
-      properties: 
-        id:
-          type: integer
+      properties:
+        userId:
+          type: string
+          format: uuid
         username:
           type: string
+          nullable: true
+        email:
+          type: string
+          nullable: true
+        token:
+          type: string
+          nullable: true
+        expiresAt:
+          type: string
+          format: date-time
+      additionalProperties: false
+    LoginRequest:
+      type: object
+      properties:
+        email:
+          type: string
+          nullable: true
         password:
           type: string
-    Token:
-      type: string
+          nullable: true
+      additionalProperties: false
+    RegisterRequest:
+      type: object
+      properties:
+        username:
+          type: string
+          nullable: true
+        email:
+          type: string
+          nullable: true
+        password:
+          type: string
+          nullable: true
+      additionalProperties: false

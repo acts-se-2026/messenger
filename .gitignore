@@ -1,3 +1,7 @@
 ﻿/backend/bin/
-/backend/.idea/
 /backend/obj/
+/backend/.idea/
+/backend/.vs/
+/backend/*.db
+/backend/*.db-shm
+/backend/*.db-wal

@@ -3,6 +3,8 @@ using Backend.Models;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
 
 namespace Backend.Auth;
 
@@ -62,5 +64,24 @@ public class AuthController : ControllerBase
 
         var (token, expiresAt) = _tokenService.GenerateToken(user);
         return Ok(new AuthResponse(user.Id, user.Username, user.Email, token, expiresAt));
+    }
+
+
+    [HttpDelete("delete-account")]
+    [Authorize]
+    public async Task<IActionResult> DeleteAccount()
+    {
+        var userIdClaim = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (userIdClaim is null || !Guid.TryParse(userIdClaim, out var userId))
+            return Unauthorized();
+
+        var user = await _db.Users.FindAsync(userId);
+        if (user is null)
+            return NotFound("Account not found.");
+
+        _db.Users.Remove(user);
+        await _db.SaveChangesAsync();
+
+        return NoContent();
     }
 }
