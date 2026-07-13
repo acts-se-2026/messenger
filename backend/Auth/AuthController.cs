@@ -51,8 +51,8 @@ public class AuthController : ControllerBase
         return Ok(new AuthResponse(user.Id, user.Username, user.Email, token, expiresAt));
     }
 
-    [HttpGet("login")]
-    public async Task<ActionResult<AuthResponse>> Login([FromQuery] LoginRequest request)
+    [HttpPost("login")]
+    public async Task<ActionResult<AuthResponse>> Login(LoginRequest request)
     {
         var user = await _db.Users.SingleOrDefaultAsync(u => u.Email == request.Email);
 
@@ -63,6 +63,8 @@ public class AuthController : ControllerBase
             user,
             user.PasswordHash,
             request.Password);
+
+        // var result = user.PasswordHash == request.Password;
 
         if (result == PasswordVerificationResult.Failed)
             return Unauthorized("Invalid email or password.");
@@ -77,8 +79,8 @@ public class AuthController : ControllerBase
             expiresAt));
     }
 
-    [HttpDelete("delete-account")]
     [Authorize]
+    [HttpDelete("delete-account")]
     public async Task<IActionResult> DeleteAccount()
     {
         var userIdClaim = User.FindFirstValue(ClaimTypes.NameIdentifier);
