@@ -8,7 +8,7 @@ class AuthService {
   final Hasher hasher = Hasher.instance;
 
   Future<bool> login(String email, String password) async {
-    final response = await _http.get(
+    final response = await _http.post(
       "/api/Auth/login",
       {
         "email": email,
