@@ -10,6 +10,14 @@ class Message {
     required this.isMe,
     required this.time,
   });
+
+  factory Message.fromJson(Map<String, dynamic> json) {
+    return Message(
+      text: json['text'],
+      isMe: json['isMe'],
+      time: DateTime.parse(json['time']).toLocal(),
+    );
+  }
 }
 
 class ChatScreen extends StatefulWidget {
@@ -25,16 +33,16 @@ class _ChatScreenState extends State<ChatScreen> {
 
   // Mesaje demo doar pentru preview - scoate-le cand conectezi backend-ul.
   final List<Message> messages = [
-    Message(
-      text: "Hello!",
-      isMe: false,
-      time: DateTime.now().subtract(const Duration(minutes: 5))
-    ),
-    Message(
-      text: "Hi! How are you?",
-      isMe: true,
-      time: DateTime.now().subtract(const Duration(minutes: 4))
-    )
+    Message.fromJson({
+      'text': "Hello!",
+      'isMe': false,
+      'time': "${DateTime.now().subtract(const Duration(minutes: 5))}"
+    }),
+    Message.fromJson({
+      'text': "Hi! How are you?",
+      'isMe': true,
+      'time': "${DateTime.now().subtract(const Duration(minutes: 2))}"
+    })
   ];
 
   @override
