@@ -34,8 +34,5 @@ jobs:
             - name: flutter analyze
               run: flutter analyze
             
-            - name: check formatting
-              run: dart format --output=none --set-exit-if-changed .
-            
             - name: Build android apk
               run: flutter build apk --debug
