@@ -47,6 +47,10 @@ class LoginScreen extends StatelessWidget {
                     passwordController.text
                   );
 
+                  if (!context.mounted) {
+                    return;
+                  }
+
                   if (success) {
                     Navigator.pushReplacement(
                       context,
