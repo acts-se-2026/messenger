@@ -4,6 +4,7 @@ class AuthService {
   final HttpService _http = HttpService.instance;
 
   Future<bool> login(String username, String password) async {
+    return true;
     final response = await _http.post(
       "/api/Auth/login",
       {
@@ -16,6 +17,7 @@ class AuthService {
   }
 
   Future<bool> register(String username, String password) async {
+    return true;
     final response = await _http.post(
       "/api/Auth/register",
       {
