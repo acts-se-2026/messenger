@@ -76,7 +76,7 @@ public class AuthController : ControllerBase
             token,
             expiresAt));
     }
-    
+
     [HttpDelete("delete-account")]
     [Authorize]
     public async Task<IActionResult> DeleteAccount()
