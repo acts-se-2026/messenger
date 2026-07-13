@@ -1,9 +1,20 @@
 import 'package:flutter/material.dart';
+import 'package:messenger/services/auth_service.dart';
 import 'chat_screen.dart';
 import 'login_screen.dart';
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
+
+  void _goToLogin(BuildContext context) {
+    Navigator.pushAndRemoveUntil(
+      context,
+      MaterialPageRoute(
+        builder: (_) => const LoginScreen(),
+      ),
+          (route) => false,
+    );
+  }
 
   Future<void> _showLogoutDialog(BuildContext context) async {
     final shouldLogout = await showDialog<bool>(
@@ -26,7 +37,11 @@ class HomeScreen extends StatelessWidget {
 
     if (shouldLogout == true) {
       // TODO: Logout logic
-      Navigator.pop(context);
+      if (!context.mounted) {
+        return;
+      }
+
+      _goToLogin(context);
     }
   }
 
@@ -57,6 +72,15 @@ class HomeScreen extends StatelessWidget {
 
     if (shouldDelete == true) {
       // TODO: Delete account logic
+      bool success = await AuthService().deleteAccount();
+
+      if (success) {
+        if (!context.mounted) {
+          return;
+        }
+
+        _goToLogin(context);
+      }
     }
   }
 

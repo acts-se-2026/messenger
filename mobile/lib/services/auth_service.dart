@@ -28,4 +28,9 @@ class AuthService {
 
     return response.statusCode == 200;
   }
+
+  Future<bool> deleteAccount() async {
+    ///logic for acc deletion
+    return false;
+  }
 }
