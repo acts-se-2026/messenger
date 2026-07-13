@@ -5,24 +5,29 @@ import 'http_service.dart';
 class AuthService {
   final HttpService _http = HttpService.instance;
 
-  Future<bool> login(String username, String password) async {
-    return true;/**
-    final response = await _http.post(
+  Future<bool> login(String email, String password) async {
+    final response = await _http.get(
       "/api/Auth/login",
       {
-        "username": username,
-        "password": password
+        "email": email,
+        "encrypted_password": password,
       }
     );
 
     if (response.statusCode == 200) {
       final data = jsonDecode(response.body);
+      final token = data["token"];
+
+      if (token == null) {
+        return false;
+      }
+
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString("token", data["token"]);
+      await prefs.setString("token", token);
       return true;
     }
 
-    return false;**/
+    return false;
   }
 
   Future<void> logout() async {
@@ -30,21 +35,34 @@ class AuthService {
     await prefs.remove("token");
   }
 
-  Future<bool> register(String username, String password) async {
-    return true;/**
+  Future<bool> register(String username, String email, String password) async {
     final response = await _http.post(
       "/api/Auth/register",
       {
         "username": username,
-        "password": password
+        "email": email,
+        "password": password,
       }
     );
 
-    return response.statusCode == 200;**/
+    return response.statusCode == 200;
   }
 
   Future<bool> deleteAccount() async {
-    ///logic for acc deletion
+    final prefs = await SharedPreferences.getInstance();
+    final token = prefs.getString("token");
+    if (token == null) return false;
+
+    final response = await _http.delete(
+      "/api/Auth/delete-account",
+      headers: {"Authorization": "Bearer $token"}
+    );
+
+    if (response.statusCode == 200) {
+      await prefs.remove("token");
+      return true;
+    }
+
     return false;
   }
 }

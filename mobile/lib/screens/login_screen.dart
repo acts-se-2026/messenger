@@ -24,7 +24,7 @@ class LoginScreen extends StatelessWidget {
             TextField(
               controller: usernameController,
               decoration: const InputDecoration(
-                labelText: "Username",
+                labelText: "Email",
                 border: OutlineInputBorder()
               )
             ),
@@ -63,7 +63,7 @@ class LoginScreen extends StatelessWidget {
                 child: const Text("Login")
               )
             ),
-            const SizedBox(height: 30),
+            const SizedBox(height: 10),
             SizedBox(
                 width: double.infinity,
                 child: ElevatedButton(

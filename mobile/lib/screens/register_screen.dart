@@ -11,6 +11,7 @@ class RegisterScreen extends StatefulWidget {
 
 class _RegisterScreenState extends State<RegisterScreen> {
   final usernameController = TextEditingController();
+  final emailController = TextEditingController();
   final passwordController = TextEditingController();
   final authService = AuthService();
 
@@ -41,6 +42,14 @@ class _RegisterScreenState extends State<RegisterScreen> {
             ),
             const SizedBox(height: 20),
             TextField(
+                controller: emailController,
+                decoration: const InputDecoration(
+                    labelText: "Email",
+                    border: OutlineInputBorder()
+                )
+            ),
+            const SizedBox(height: 20),
+            TextField(
               controller: passwordController,
               obscureText: true,
               decoration: const InputDecoration(
@@ -55,6 +64,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 onPressed: () async {
                   bool success = await authService.register(
                     usernameController.text,
+                    emailController.text,
                     passwordController.text
                   );
 
