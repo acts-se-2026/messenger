@@ -41,6 +41,7 @@ class HomeScreen extends StatelessWidget {
         return;
       }
 
+      await AuthService().logout();
       _goToLogin(context);
     }
   }

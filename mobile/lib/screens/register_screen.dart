@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:messenger/screens/home_screen.dart';
 import '../services/auth_service.dart';
+import 'login_screen.dart';
 
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
@@ -66,7 +66,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     Navigator.pushAndRemoveUntil(
                       context,
                       MaterialPageRoute(
-                          builder: (_) => const HomeScreen()
+                          builder: (_) => const LoginScreen()
                       ),
                       (route) => false
                     );
