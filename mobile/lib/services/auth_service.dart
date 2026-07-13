@@ -5,7 +5,7 @@ class AuthService {
 
   Future<bool> login(String username, String password) async {
     final response = await _http.post(
-      "/login",
+      "/api/Auth/login",
       {
         "username": username,
         "password": password
@@ -17,13 +17,13 @@ class AuthService {
 
   Future<bool> register(String username, String password) async {
     final response = await _http.post(
-      "/register",
+      "/api/Auth/register",
       {
         "username": username,
         "password": password
       }
     );
 
-    return response.statusCode == 200 || response.statusCode == 201;
+    return response.statusCode == 200;
   }
 }
