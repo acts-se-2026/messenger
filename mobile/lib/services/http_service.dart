@@ -13,7 +13,6 @@ class HttpService {
     if (extra != null) ...extra,
   };
 
-  // GET cu body -> nu se poate cu http.get, trebuie http.Request manual
   Future<http.Response> get(
       String endpoint, [
         Map<String, dynamic>? body,

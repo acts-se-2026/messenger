@@ -1,16 +1,18 @@
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'http_service.dart';
+import 'crypto_service.dart';
 
 class AuthService {
   final HttpService _http = HttpService.instance;
+  final Hasher hasher = Hasher.instance;
 
   Future<bool> login(String email, String password) async {
     final response = await _http.get(
       "/api/Auth/login",
       {
         "email": email,
-        "encrypted_password": password,
+        "encrypted_password": hasher.hashPassword(password),
       }
     );
 
@@ -62,7 +64,7 @@ class AuthService {
       {
         "username": username,
         "email": email,
-        "password": password,
+        "password": hasher.hashPassword(password),
       }
     );
 
