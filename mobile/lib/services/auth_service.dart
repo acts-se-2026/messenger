@@ -6,7 +6,7 @@ class AuthService {
   final HttpService _http = HttpService.instance;
 
   Future<bool> login(String username, String password) async {
-    return true;
+    return true;/**
     final response = await _http.post(
       "/api/Auth/login",
       {
@@ -15,8 +15,6 @@ class AuthService {
       }
     );
 
-    ///return response.statusCode == 200;
-
     if (response.statusCode == 200) {
       final data = jsonDecode(response.body);
       final prefs = await SharedPreferences.getInstance();
@@ -24,7 +22,7 @@ class AuthService {
       return true;
     }
 
-    return false;
+    return false;**/
   }
 
   Future<void> logout() async {
@@ -33,7 +31,7 @@ class AuthService {
   }
 
   Future<bool> register(String username, String password) async {
-    return true;
+    return true;/**
     final response = await _http.post(
       "/api/Auth/register",
       {
@@ -42,7 +40,7 @@ class AuthService {
       }
     );
 
-    return response.statusCode == 200;
+    return response.statusCode == 200;**/
   }
 
   Future<bool> deleteAccount() async {
