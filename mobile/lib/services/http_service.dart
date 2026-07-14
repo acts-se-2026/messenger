@@ -16,7 +16,7 @@ class HttpService {
 
   Map<String, String> _headers([Map<String, String>? extra]) => {
     "Content-Type": "application/json",
-    if (extra != null) ...extra,
+    ...?extra,
   };
 
   Future<http.Response> _guard(Future<http.Response> Function() call) async {
