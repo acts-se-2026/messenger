@@ -70,7 +70,7 @@ paths:
       summary: Delete the authenticated user's account
       operationId: deleteAccount
       responses:
-        '200':
+        '204':
           description: Account deleted successfully
         '401':
           description: Missing, invalid, or expired authentication token
