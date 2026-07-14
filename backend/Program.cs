@@ -1,56 +1,120 @@
-﻿using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
-using System.Collections.Generic;
-using System.Linq;
+﻿using System.Text;
+using Backend.Auth;
+using Backend.Data;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
+using Backend.Chats;
+using Backend.Hubs;
 
 var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddDbContext<AppDbContext>(options =>
+    options.UseSqlite(builder.Configuration.GetConnectionString("DefaultConnection")));
+
+builder.Services.AddScoped<TokenService>();
+
+var jwtKey = builder.Configuration["Jwt:Key"]
+             ?? throw new InvalidOperationException("Jwt:Key is not configured.");
+
+builder.Services.AddAuthentication(options =>
+    {
+        options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
+        options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
+    })
+    .AddJwtBearer(options =>
+    {
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidateAudience = true,
+            ValidateLifetime = true,
+            ValidateIssuerSigningKey = true,
+            ValidIssuer = builder.Configuration["Jwt:Issuer"],
+            ValidAudience = builder.Configuration["Jwt:Audience"],
+            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey))
+        };
+        options.Events = new JwtBearerEvents
+        {
+            OnMessageReceived = context =>
+            {
+                string accessToken = context.Request.Query["access_token"].ToString();
+
+                PathString requestPath =
+                    context.HttpContext.Request.Path;
+
+                if (!string.IsNullOrWhiteSpace(accessToken) && requestPath.StartsWithSegments("/hubs/chat"))
+                {
+                    context.Token = accessToken;
+                }
+
+                return Task.CompletedTask;
+            }
+        };
+    });
+
+builder.Services.AddAuthorization();
+builder.Services.AddControllers();
+builder.Services.AddEndpointsApiExplorer();
+builder.Services.AddSwaggerGen(options =>
+{
+    options.AddSecurityDefinition("Bearer", new Microsoft.OpenApi.Models.OpenApiSecurityScheme
+    {
+        Description = "Enter your JWT token like this: Bearer {your token}",
+        Name = "Authorization",
+        In = Microsoft.OpenApi.Models.ParameterLocation.Header,
+        Type = Microsoft.OpenApi.Models.SecuritySchemeType.ApiKey,
+        Scheme = "Bearer"
+    });
+
+    options.AddSecurityRequirement(new Microsoft.OpenApi.Models.OpenApiSecurityRequirement
+    {
+        {
+            new Microsoft.OpenApi.Models.OpenApiSecurityScheme
+            {
+                Reference = new Microsoft.OpenApi.Models.OpenApiReference
+                {
+                    Type = Microsoft.OpenApi.Models.ReferenceType.SecurityScheme,
+                    Id = "Bearer"
+                }
+            },
+            Array.Empty<string>()
+        }
+    });
+});
+
+builder.Services.AddSignalR(options =>
+{
+    options.EnableDetailedErrors =
+        builder.Environment.IsDevelopment();
+
+    options.MaximumReceiveMessageSize =
+        16 * 1024;
+});
+
+builder.Services.AddScoped<IChatMessageService, ChatMessageService>();
+
+builder.Services.AddScoped<IChatRealtimeNotifier, SignalRChatRealtimeNotifier>();
+
 var app = builder.Build();
 
-
-var items = new List<Item>
+using (var scope = app.Services.CreateScope())
 {
-    new Item(1, "Laptop"),
-    new Item(2, "Smartphone")
-};
+    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    db.Database.Migrate();
+}
 
-
-app.MapGet("/api/items", () => Results.Ok(items));
-
-
-app.MapGet("/api/items/{id:int}", (int id) =>
+if (app.Environment.IsDevelopment())
 {
-    var item = items.FirstOrDefault(i => i.Id == id);
-    return item is not null ? Results.Ok(item) : Results.NotFound($"Item {id} not found.");
-});
+    app.UseSwagger();
+    app.UseSwaggerUI();
+}
 
+app.UseHttpsRedirection();
+app.UseAuthentication();
+app.UseAuthorization();
+app.MapControllers();
 
-app.MapPost("/api/items", (Item newItem) =>
-{
-    if (items.Any(i => i.Id == newItem.Id))
-    {
-        return Results.BadRequest($"Item with ID {newItem.Id} already exists.");
-    }
-    items.Add(newItem);
-    return Results.Created($"/api/items/{newItem.Id}", newItem);
-});
-
-app.MapPut("/api/items/{id:int}", (int id, Item updatedItem) =>
-{
-    var existingItem = items.FirstOrDefault(i => i.Id == id);
-    if (existingItem is null) return Results.NotFound($"Item {id} not found.");
-
-    existingItem.Name = updatedItem.Name;
-    return Results.Ok(existingItem);
-});
-
-
-app.MapDelete("/api/items/{id:int}", (int id) =>
-{
-    var item = items.FirstOrDefault(i => i.Id == id);
-    if (item is null) return Results.NotFound($"Item {id} not found.");
-
-    items.Remove(item);
-    return Results.NoContent();
-});
+app.MapHub<ChatHub>("/hubs/chat");
 
 app.Run();

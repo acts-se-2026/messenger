@@ -1,0 +1,400 @@
+openapi: 3.0.1
+
+info:
+  title: Untitled Unmastered Messenger
+  description: Still doesn't have a name
+  version: '1.2.0'
+
+servers:
+  - url: http://localhost:8080
+    description: Local development server
+
+security:
+  - BearerAuth: []
+
+paths:
+  /api/Auth/register:
+    post:
+      tags:
+        - Auth
+      summary: Register a new account and receive an authentication token
+      operationId: registerUser
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '200':
+          description: Account registered successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          description: Validation error, such as missing fields or invalid password
+        '409':
+          description: Email address or username is already taken
+
+  /api/Auth/login:
+    post:
+      tags:
+        - Auth
+      summary: Log in and receive an authentication token
+      operationId: loginUser
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Login successful
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          description: Invalid request
+        '401':
+          description: Invalid email address or password
+
+  /api/Auth/delete-account:
+    delete:
+      tags:
+        - Auth
+      summary: Delete the authenticated user's account
+      operationId: deleteAccount
+      responses:
+        '200':
+          description: Account deleted successfully
+        '401':
+          description: Missing, invalid, or expired authentication token
+
+  /api/chats:
+    get:
+      tags:
+        - Chats
+      summary: Get the authenticated user's chats
+      operationId: getChats
+      responses:
+        '200':
+          description: Chats retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Chat'
+        '401':
+          description: Missing, invalid, or expired authentication token
+
+    post:
+      tags:
+        - Chats
+      summary: Create a new chat
+      operationId: createChat
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateChatRequest'
+      responses:
+        '201':
+          description: Chat created successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Chat'
+        '400':
+          description: Invalid request or invalid user identifiers
+        '401':
+          description: Missing, invalid, or expired authentication token
+        '404':
+          description: One or more requested users were not found
+        '409':
+          description: Chat already exists or contains duplicate users
+
+  /api/chats/{id}/messages:
+    get:
+      tags:
+        - Chats
+      summary: Get messages from a chat
+      description: >-
+        Returns messages from the requested chat. When the after parameter is
+        supplied, only messages with a sequence number greater than that value
+        are returned.
+      operationId: getChatMessages
+      parameters:
+        - $ref: '#/components/parameters/ChatId'
+        - name: after
+          in: query
+          required: false
+          description: Return only messages whose seq value is greater than this value
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+          example: 4810
+      responses:
+        '200':
+          description: Messages retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Message'
+        '401':
+          description: Missing, invalid, or expired authentication token
+        '403':
+          description: The authenticated user is not a member of this chat
+        '404':
+          description: Chat not found
+
+  /api/chats/{id}/users:
+    post:
+      tags:
+        - Chats
+      summary: Add a user to a chat
+      operationId: addUserToChat
+      parameters:
+        - $ref: '#/components/parameters/ChatId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddChatUserRequest'
+      responses:
+        '201':
+          description: User added to the chat successfully
+        '400':
+          description: Invalid user identifier
+        '401':
+          description: Missing, invalid, or expired authentication token
+        '403':
+          description: The authenticated user cannot modify this chat
+        '404':
+          description: Chat or user not found
+        '409':
+          description: User is already a member of the chat
+
+  /api/chats/{id}/users/{userId}:
+    delete:
+      tags:
+        - Chats
+      summary: Remove a user from a chat
+      operationId: removeUserFromChat
+      parameters:
+        - $ref: '#/components/parameters/ChatId'
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '204':
+          description: User removed from the chat successfully
+        '401':
+          description: Missing, invalid, or expired authentication token
+        '403':
+          description: The authenticated user cannot modify this chat
+        '404':
+          description: Chat, user, or chat membership not found
+
+  /api/chats/{id}:
+    delete:
+      tags:
+        - Chats
+      summary: Delete a chat
+      operationId: deleteChat
+      parameters:
+        - $ref: '#/components/parameters/ChatId'
+      responses:
+        '204':
+          description: Chat deleted successfully
+        '401':
+          description: Missing, invalid, or expired authentication token
+        '403':
+          description: The authenticated user cannot delete this chat
+        '404':
+          description: Chat not found
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    ChatId:
+      name: id
+      in: path
+      required: true
+      description: Chat identifier
+      schema:
+        type: string
+        format: uuid
+
+    UserId:
+      name: userId
+      in: path
+      required: true
+      description: User identifier
+      schema:
+        type: string
+        format: uuid
+
+  schemas:
+    AuthResponse:
+      type: object
+      required:
+        - userId
+        - username
+        - email
+        - token
+        - expiresAt
+      properties:
+        userId:
+          type: string
+          format: uuid
+        username:
+          type: string
+        email:
+          type: string
+          format: email
+        token:
+          type: string
+          minLength: 1
+        expiresAt:
+          type: string
+          format: date-time
+      additionalProperties: false
+
+    RegisterRequest:
+      type: object
+      required:
+        - username
+        - email
+        - password
+      properties:
+        username:
+          type: string
+          minLength: 1
+          maxLength: 100
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          format: password
+          minLength: 8
+      additionalProperties: false
+
+    LoginRequest:
+      type: object
+      required:
+        - email
+        - password
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          format: password
+          minLength: 1
+      additionalProperties: false
+
+    CreateChatRequest:
+      type: object
+      required:
+        - userIds
+      properties:
+        userIds:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+      additionalProperties: false
+
+    AddChatUserRequest:
+      type: object
+      required:
+        - userId
+      properties:
+        userId:
+          type: string
+          format: uuid
+      additionalProperties: false
+
+    Chat:
+      type: object
+      required:
+        - id
+        - chatters
+      properties:
+        id:
+          type: string
+          format: uuid
+        chatters:
+          type: array
+          items:
+            $ref: '#/components/schemas/User'
+        lastMessage:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/Message'
+      additionalProperties: false
+
+    User:
+      type: object
+      required:
+        - id
+        - username
+      properties:
+        id:
+          type: string
+          format: uuid
+        username:
+          type: string
+      additionalProperties: false
+
+    Message:
+      type: object
+      required:
+        - messageId
+        - senderId
+        - chatId
+        - seq
+        - content
+        - createdAt
+      properties:
+        messageId:
+          type: string
+          format: uuid
+        senderId:
+          type: string
+          format: uuid
+        chatId:
+          type: string
+          format: uuid
+        seq:
+          type: integer
+          format: int64
+          minimum: 0
+        content:
+          type: string
+          minLength: 1
+        createdAt:
+          type: string
+          format: date-time
+      additionalProperties: false
