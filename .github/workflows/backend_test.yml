@@ -25,3 +25,6 @@ jobs:
 
       - name: restore dependencies
         run: dotnet restore backend/
+      
+      - name: run linters
+        uses: wearerequired/lint-action@v2
