@@ -314,9 +314,9 @@ components:
     CreateChatRequest:
       type: object
       required:
-        - userIds
+        - usernames
       properties:
-        userIds:
+        usernames:
           type: array
           minItems: 1
           uniqueItems: true
@@ -328,9 +328,9 @@ components:
     AddChatUserRequest:
       type: object
       required:
-        - userId
+        - usernames
       properties:
-        userId:
+        usernames:
           type: string
           format: uuid
       additionalProperties: false

@@ -144,6 +144,11 @@ public class ChatsController : ControllerBase
     {
         var userId = GetUserId();
 
+        var UserId = await _db.Users
+            .Where(u => u.Username == request.Username)
+            .Select(u => u.Id)
+            .FirstOrDefaultAsync();
+
         var chat = await _db.Chats
             .Include(c => c.ChatUsers)
             .FirstOrDefaultAsync(c => c.Id == id);
@@ -155,15 +160,15 @@ public class ChatsController : ControllerBase
         if (!requesterIsMember)
             return NotFound("Chat not found.");
 
-        var userExists = await _db.Users.AnyAsync(u => u.Id == request.UserId);
+        var userExists = await _db.Users.AnyAsync(u => u.Id == UserId);
         if (!userExists)
             return BadRequest("userId does not exist.");
 
-        var alreadyMember = chat.ChatUsers.Any(cu => cu.UserId == request.UserId);
+        var alreadyMember = chat.ChatUsers.Any(cu => cu.UserId == UserId);
         if (alreadyMember)
             return Conflict("User is already in this chat.");
 
-        _db.ChatUsers.Add(new ChatUser { ChatId = id, UserId = request.UserId });
+        _db.ChatUsers.Add(new ChatUser { ChatId = id, UserId = UserId });
         await _db.SaveChangesAsync();
 
         var user = await _db.Users.FirstOrDefaultAsync(user => user.Id == userId, CancellationToken.None);
@@ -183,7 +188,7 @@ public class ChatsController : ControllerBase
             user.ToDto()
         );
 
-        return Created($"/api/chats/{id}/users/{request.UserId}", null);
+        return Created($"/api/chats/{id}/users/{UserId}", null);
     }
 
     // DELETE /api/chats/{id}/users/{userId}

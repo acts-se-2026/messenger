@@ -19,7 +19,7 @@ public record ChatDto(
 
 public record CreateChatRequest(List<string> UserNames);
 
-public record AddUserRequest(Guid UserId);
+public record AddUserRequest(string Username);
 
 public record SendMessageRequest(
     Guid ChatId,
