@@ -36,7 +36,6 @@ class HomeScreen extends StatelessWidget {
     );
 
     if (shouldLogout == true) {
-      // TODO: Logout logic
       await AuthService().logout();
 
       if (!context.mounted) {
@@ -73,7 +72,6 @@ class HomeScreen extends StatelessWidget {
     );
 
     if (shouldDelete == true) {
-      // TODO: Delete account logic
       bool success = await AuthService().deleteAccount();
 
       if (success) {

@@ -12,7 +12,7 @@ class AuthService {
       "/api/Auth/login",
       {
         "email": email,
-        "encrypted_password": hasher.hashPassword(password),
+        "password": hasher.hashPassword(password),
       }
     );
 
@@ -109,7 +109,7 @@ class AuthService {
       headers: {"Authorization": "Bearer $token"}
     );
 
-    if (response.statusCode == 200) {
+    if (response.statusCode == 204) {
       await prefs.remove("token");
       await prefs.remove("userId");
       await prefs.remove("username");
