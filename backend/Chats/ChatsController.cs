@@ -71,8 +71,13 @@ public class ChatsController : ControllerBase
     {
         var userId = GetUserId();
 
+        var UserIds = await _db.Users
+            .Where(u => request.UserNames.Contains(u.Username))
+            .Select(u => u.Id)
+            .ToListAsync();
+
         // Always include the creator, even if the client forgot to
-        var memberIds = request.UserIds.Append(userId).Distinct().ToList();
+        var memberIds = UserIds.Append(userId).Distinct().ToList();
 
         var existingUsers = await _db.Users
             .Where(u => memberIds.Contains(u.Id))

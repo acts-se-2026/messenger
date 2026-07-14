@@ -17,7 +17,7 @@ public record ChatDto(
     MessageDto? LastMessage
 );
 
-public record CreateChatRequest(List<Guid> UserIds);
+public record CreateChatRequest(List<string> UserNames);
 
 public record AddUserRequest(Guid UserId);
 
