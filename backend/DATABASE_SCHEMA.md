@@ -6,7 +6,6 @@ erDiagram
   CHATS ||--o{ CHAT_USERS : includes
   CHATS ||--o{ MESSAGES : contains
   USERS ||--o{ MESSAGES : sends
-  USERS ||--o{ TOKENS : owns
 
   USERS {
     int id PK
@@ -15,6 +14,7 @@ erDiagram
   }
   CHATS {
     int id PK
+    int owner_id FK
     datetime creation_time
   }
   CHAT_USERS {
@@ -29,12 +29,5 @@ erDiagram
     int seq
     string content
     datetime send_time
-  }
-  TOKENS {
-    int id PK
-    string token
-    int user_id FK
-    datetime created_at
-    datetime expires_at
   }
 ```
