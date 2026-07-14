@@ -38,9 +38,7 @@ public class ChatMessageService : IChatMessageService
 
             try
             {
-                Chat? chat = await _db.Chats.SingleOrDefaultAsync(chat => 
-                    chat.Id == request.ChatId &&
-                    chat.ChatUsers.Any(cu => cu.UserId == senderId));
+                Chat? chat = await _db.Chats.SingleOrDefaultAsync(chat => chat.Id == request.ChatId && chat.ChatUsers.Any(cu => cu.UserId == senderId));
 
                 if (chat is null)
                 {
@@ -62,10 +60,7 @@ public class ChatMessageService : IChatMessageService
                 _db.Messages.Add(message);
 
                 IReadOnlyList<Guid> recipientIds = 
-                    await _db.ChatUsers
-                        .Where(cu => cu.ChatId == request.ChatId)
-                        .Select(cu => cu.UserId)
-                        .ToListAsync(token);
+                    await _db.ChatUsers.Where(cu => cu.ChatId == request.ChatId).Select(cu => cu.UserId).ToListAsync(token);
                 
                 await _db.SaveChangesAsync(token);
 
@@ -73,8 +68,7 @@ public class ChatMessageService : IChatMessageService
 
                 return new SendMessageResult(message.ToDto(), recipientIds);
             }
-            catch (DbUpdateConcurrencyException)
-                when (attempt < MAXRETRYAMOUNT)
+            catch (DbUpdateConcurrencyException) when (attempt < MAXRETRYAMOUNT)
             {
                 await transaction.RollbackAsync(CancellationToken.None);
 
@@ -82,8 +76,6 @@ public class ChatMessageService : IChatMessageService
             }
         }
 
-        throw new InvalidOperationException(
-            "The message could not be allocated a sequence number after several tries"
-        );
+        throw new InvalidOperationException("The message could not be allocated a sequence number after several tries");
     }
 }
