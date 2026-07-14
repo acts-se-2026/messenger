@@ -18,7 +18,8 @@ public class ChatMessageService : IChatMessageService
         _db = db;
     }
 
-    public async Task<SendMessageResult> SendMessageAsync(Guid senderId, SendMessageRequest request, CancellationToken token)
+    public async Task<SendMessageResult> SendMessageAsync(Guid senderId, SendMessageRequest request,
+        CancellationToken token)
     {
         string content = request.Content?.Trim() ?? string.Empty;
 
@@ -29,7 +30,8 @@ public class ChatMessageService : IChatMessageService
 
         if (content.Length > MAXMESSAGELENGTH)
         {
-            throw new ArgumentException($"Message cannot be longer than {MAXMESSAGELENGTH} characters", nameof(request));
+            throw new ArgumentException($"Message cannot be longer than {MAXMESSAGELENGTH} characters",
+                nameof(request));
         }
 
         for (int attempt = 1; attempt <= MAXRETRYAMOUNT; attempt++)
@@ -38,7 +40,8 @@ public class ChatMessageService : IChatMessageService
 
             try
             {
-                Chat? chat = await _db.Chats.SingleOrDefaultAsync(chat => chat.Id == request.ChatId && chat.ChatUsers.Any(cu => cu.UserId == senderId));
+                Chat? chat = await _db.Chats.SingleOrDefaultAsync(chat =>
+                    chat.Id == request.ChatId && chat.ChatUsers.Any(cu => cu.UserId == senderId));
 
                 if (chat is null)
                 {
@@ -59,9 +62,10 @@ public class ChatMessageService : IChatMessageService
 
                 _db.Messages.Add(message);
 
-                IReadOnlyList<Guid> recipientIds = 
-                    await _db.ChatUsers.Where(cu => cu.ChatId == request.ChatId).Select(cu => cu.UserId).ToListAsync(token);
-                
+                IReadOnlyList<Guid> recipientIds =
+                    await _db.ChatUsers.Where(cu => cu.ChatId == request.ChatId).Select(cu => cu.UserId)
+                        .ToListAsync(token);
+
                 await _db.SaveChangesAsync(token);
 
                 await transaction.CommitAsync(token);
