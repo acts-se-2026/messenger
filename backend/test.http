@@ -1,2 +1,1 @@
-### GET request to example server
-GET localhost:7123/api/Auth/login
+GET http://localhost:7123/api/users
