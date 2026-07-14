@@ -1,7 +1,105 @@
 import 'package:flutter/material.dart';
 import 'package:messenger/services/auth_service.dart';
+import 'package:messenger/services/chat_service.dart';
 import 'chat_screen.dart';
 import 'login_screen.dart';
+
+class _NewChatDialog extends StatefulWidget {
+  const _NewChatDialog();
+
+  @override
+  State<_NewChatDialog> createState() => _NewChatDialogState();
+}
+
+class _NewChatDialogState extends State<_NewChatDialog> {
+  final _controller = TextEditingController();
+  bool _loading = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final username = _controller.text.trim();
+    if (username.isEmpty) {
+      setState(() => _error = "Username cannot be empty.");
+      return;
+    }
+
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+
+    final userId = await ChatService.instance.findUserByUsername(username);
+
+    if (!mounted) return;
+
+    if (userId == null) {
+      setState(() {
+        _loading = false;
+        _error = "User \"$username\" not found.";
+      });
+      return;
+    }
+
+    final chatId = await ChatService.instance.createChat([userId]);
+
+    if (!mounted) return;
+
+    if (chatId != null) {
+      Navigator.pop(context, chatId);
+    } else {
+      setState(() {
+        _loading = false;
+        _error = "Could not create chat. Please try again.";
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text("New Chat"),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _controller,
+            autofocus: true,
+            decoration: InputDecoration(
+              labelText: "Username",
+              hintText: "Enter the person's username",
+              prefixIcon: const Icon(Icons.person_outline),
+              border: const OutlineInputBorder(),
+              errorText: _error,
+            ),
+            onSubmitted: (_) => _submit(),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: _loading ? null : () => Navigator.pop(context),
+          child: const Text("Cancel"),
+        ),
+        FilledButton(
+          onPressed: _loading ? null : _submit,
+          child: _loading
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                )
+              : const Text("Start Chat"),
+        ),
+      ],
+    );
+  }
+}
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
@@ -84,6 +182,21 @@ class HomeScreen extends StatelessWidget {
     }
   }
 
+  Future<void> _showNewChatDialog(BuildContext context) async {
+    final chatId = await showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const _NewChatDialog(),
+    );
+
+    if (chatId != null && context.mounted) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => const ChatScreen()),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -119,6 +232,11 @@ class HomeScreen extends StatelessWidget {
             ),
           ),
         ),
+      ),
+      floatingActionButton: FloatingActionButton(
+        tooltip: "New Chat",
+        onPressed: () => _showNewChatDialog(context),
+        child: const Icon(Icons.edit),
       ),
       body: ListView(
         children: [
