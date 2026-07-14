@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:messenger/services/auth_service.dart';
 import 'package:messenger/services/chat_service.dart';
+import 'package:messenger/services/http_service.dart';
 import 'chat_screen.dart';
 import 'login_screen.dart';
 
@@ -34,28 +35,36 @@ class _NewChatDialogState extends State<_NewChatDialog> {
       _error = null;
     });
 
-    final userId = await ChatService.instance.findUserByUsername(username);
+    try {
+      final userId = await ChatService.instance.findUserByUsername(username);
 
-    if (!mounted) return;
+      if (!mounted) return;
 
-    if (userId == null) {
+      if (userId == null) {
+        setState(() {
+          _loading = false;
+          _error = "User \"$username\" not found.";
+        });
+        return;
+      }
+
+      final chatId = await ChatService.instance.createChat([userId]);
+
+      if (!mounted) return;
+
+      if (chatId != null) {
+        Navigator.pop(context, chatId);
+      } else {
+        setState(() {
+          _loading = false;
+          _error = "Could not create chat. Please try again.";
+        });
+      }
+    } on ConnectionException {
+      if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = "User \"$username\" not found.";
-      });
-      return;
-    }
-
-    final chatId = await ChatService.instance.createChat([userId]);
-
-    if (!mounted) return;
-
-    if (chatId != null) {
-      Navigator.pop(context, chatId);
-    } else {
-      setState(() {
-        _loading = false;
-        _error = "Could not create chat. Please try again.";
+        _error = "Failed to connect.";
       });
     }
   }

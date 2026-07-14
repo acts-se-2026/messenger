@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../services/auth_service.dart';
+import '../services/http_service.dart';
 import 'login_screen.dart';
 
 class RegisterScreen extends StatefulWidget {
@@ -36,24 +37,32 @@ class _RegisterScreenState extends State<RegisterScreen> {
       _error = null;
     });
 
-    final success = await _authService.register(
-      _usernameController.text.trim(),
-      _emailController.text.trim(),
-      _passwordController.text,
-    );
-
-    if (!mounted) return;
-
-    if (success) {
-      Navigator.pushAndRemoveUntil(
-        context,
-        MaterialPageRoute(builder: (_) => const LoginScreen()),
-        (route) => false,
+    try {
+      final success = await _authService.register(
+        _usernameController.text.trim(),
+        _emailController.text.trim(),
+        _passwordController.text,
       );
-    } else {
+
+      if (!mounted) return;
+
+      if (success) {
+        Navigator.pushAndRemoveUntil(
+          context,
+          MaterialPageRoute(builder: (_) => const LoginScreen()),
+          (route) => false,
+        );
+      } else {
+        setState(() {
+          _loading = false;
+          _error = "Registration failed. Username or email may already be taken.";
+        });
+      }
+    } on ConnectionException {
+      if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = "Registration failed. Username or email may already be taken.";
+        _error = "Failed to connect.";
       });
     }
   }

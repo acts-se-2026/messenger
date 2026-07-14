@@ -30,6 +30,8 @@ class ChatService {
         final data = jsonDecode(response.body);
         return data["id"] as String?;
       }
+    } on ConnectionException {
+      rethrow;
     } catch (_) {}
 
     return null;
@@ -47,6 +49,8 @@ class ChatService {
         final data = jsonDecode(response.body);
         return data["id"] as String?;
       }
+    } on ConnectionException {
+      rethrow;
     } catch (_) {}
 
     return null;

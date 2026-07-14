@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'register_screen.dart';
 import 'home_screen.dart';
 import '../services/auth_service.dart';
+import '../services/http_service.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -30,22 +31,30 @@ class _LoginScreenState extends State<LoginScreen> {
       _error = null;
     });
 
-    final success = await _authService.login(
-      _emailController.text.trim(),
-      _passwordController.text,
-    );
-
-    if (!mounted) return;
-
-    if (success) {
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(builder: (_) => const HomeScreen()),
+    try {
+      final success = await _authService.login(
+        _emailController.text.trim(),
+        _passwordController.text,
       );
-    } else {
+
+      if (!mounted) return;
+
+      if (success) {
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(builder: (_) => const HomeScreen()),
+        );
+      } else {
+        setState(() {
+          _loading = false;
+          _error = "Invalid email or password.";
+        });
+      }
+    } on ConnectionException {
+      if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = "Invalid email or password.";
+        _error = "Failed to connect.";
       });
     }
   }
