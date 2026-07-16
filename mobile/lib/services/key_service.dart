@@ -1,11 +1,17 @@
+import 'dart:convert';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uuid/uuid.dart';
 import '../crypto/crypto_profile.dart';
 import '../crypto/identity_bundle.dart';
 import '../crypto/identity_storage.dart';
+import '../crypto/key_backup_service.dart';
 import 'chat_service.dart';
 
 class KeyService {
   static final KeyService instance = KeyService._();
   KeyService._();
+
+  static const int keyVersion = 1;
 
   final _storage = IdentityStorage();
   IdentityBundle? _identity;
@@ -18,31 +24,39 @@ class KeyService {
     return _identity;
   }
 
-  /// Ensures a local identity bundle exists and its public keys are on the
-  /// server. Safe to call multiple times — idempotent after first success.
   Future<IdentityBundle> ensureIdentity() async {
     if (_identity != null) return _identity!;
 
     _identity = await _storage.load();
     if (_identity != null) {
-      // Re-upload in case the backend lost the record (fire-and-forget).
-      ChatService.instance.uploadCryptoProfile(_identity!).ignore();
+      _registerKeys(_identity!).ignore();
       return _identity!;
     }
 
     final fresh = await IdentityBundle.generate();
     await _storage.save(fresh);
     _identity = fresh;
-
-    // Best-effort upload — E2EE messages fall back to plaintext until this
-    // succeeds and peer fetches reflect our key.
-    ChatService.instance.uploadCryptoProfile(fresh).ignore();
-
+    _registerKeys(fresh).ignore();
     return fresh;
   }
 
-  /// Returns the cached or freshly-fetched CryptoProfile for [userId],
-  /// or null if the server has no profile for that user yet.
+  Future<void> _registerKeys(IdentityBundle identity) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      var recoveryCode = prefs.getString('e2ee_recovery_code');
+      if (recoveryCode == null) {
+        recoveryCode = '${const Uuid().v4()}${const Uuid().v4()}';
+        await prefs.setString('e2ee_recovery_code', recoveryCode);
+      }
+      final backup = await KeyBackupService().createBackup(
+        identity: identity,
+        recoveryPassphrase: recoveryCode,
+      );
+      await ChatService.instance
+          .registerCryptoProfile(identity, jsonEncode(backup));
+    } catch (_) {}
+  }
+
   Future<CryptoProfile?> getCryptoProfile(String userId) async {
     if (_cache.containsKey(userId)) return _cache[userId];
     final profile = await ChatService.instance.getCryptoProfile(userId);
@@ -50,7 +64,6 @@ class KeyService {
     return profile;
   }
 
-  /// Fetches profiles for all [userIds], skipping those with no profile.
   Future<List<CryptoProfile>> getCryptoProfiles(List<String> userIds) async {
     final result = <CryptoProfile>[];
     for (final id in userIds) {
@@ -60,16 +73,13 @@ class KeyService {
     return result;
   }
 
-  /// Evict a single cached profile so it is re-fetched next time.
   void evictProfile(String userId) => _cache.remove(userId);
 
-  /// Clear the in-memory identity and profile cache (call on logout).
   void clearIdentity() {
     _identity = null;
     _cache.clear();
   }
 
-  /// Clear identity from both memory and secure storage (call on account delete).
   Future<void> deleteIdentity() async {
     await _storage.delete();
     clearIdentity();

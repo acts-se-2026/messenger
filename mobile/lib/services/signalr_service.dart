@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../config.dart';
 import '../models/chat_model.dart';
+import '../models/encrypted_message_model.dart';
 
 class UserAddedEvent {
   final String chatId;
@@ -33,12 +34,16 @@ class SignalRService {
   final _userAddedController = StreamController<UserAddedEvent>.broadcast();
   final _userRemovedController = StreamController<UserRemovedEvent>.broadcast();
   final _chatDeletedController = StreamController<String>.broadcast();
+  final _encryptedMsgController =
+      StreamController<EncryptedMessageModel>.broadcast();
 
   Stream<MessageModel> get onMessage => _messageController.stream;
   Stream<ChatModel> get onChatCreated => _chatCreatedController.stream;
   Stream<UserAddedEvent> get onUserAdded => _userAddedController.stream;
   Stream<UserRemovedEvent> get onUserRemoved => _userRemovedController.stream;
   Stream<String> get onChatDeleted => _chatDeletedController.stream;
+  Stream<EncryptedMessageModel> get onEncryptedMessage =>
+      _encryptedMsgController.stream;
 
   static const _sep = '\x1e';
 
@@ -133,6 +138,10 @@ class SignalRService {
           ));
         } else if (target == 'chatdeleted') {
           _chatDeletedController.add(args[0] as String);
+        } else if (target == 'encryptedmessagecreated') {
+          _encryptedMsgController.add(
+            EncryptedMessageModel.fromJson(args[0] as Map<String, dynamic>),
+          );
         }
       case 3:
         final id = msg['invocationId'] as String?;

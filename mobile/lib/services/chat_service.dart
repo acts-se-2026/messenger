@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../crypto/crypto_profile.dart';
 import '../crypto/identity_bundle.dart';
 import '../models/chat_model.dart';
+import '../models/encrypted_message_model.dart';
 import 'http_service.dart';
 
 class ChatService {
@@ -121,40 +122,101 @@ class ChatService {
     return false;
   }
 
-  /// Uploads the local public keys to the server.
-  /// Returns true on success; silently returns false on any error so callers
-  /// can fire-and-forget.
-  Future<bool> uploadCryptoProfile(IdentityBundle identity) async {
+  /// POST /api/crypto/me — registers public keys. 200=success, 409=already registered (both OK).
+  Future<bool> registerCryptoProfile(
+      IdentityBundle identity, String encryptedBackupJson) async {
     try {
-      final response = await _http.put(
-        '/api/users/crypto-profile',
+      final response = await _http.post(
+        '/api/crypto/me',
         {
+          'keyVersion': 1,
           'encryptionPublicKey': base64Encode(identity.encryptionPublicKey),
           'signingPublicKey': base64Encode(identity.signingPublicKey),
-          'keyVersion': 1,
+          'encryptedBackupJson': encryptedBackupJson,
         },
         await _authHeader(),
       );
-      return response.statusCode == 200 || response.statusCode == 204;
+      return response.statusCode == 200 || response.statusCode == 409;
     } catch (_) {}
     return false;
   }
 
-  /// Fetches the public key profile for [userId].
-  /// Returns null if the server has no profile for that user yet.
+  /// GET /api/crypto/me
+  Future<CryptoProfile?> getOwnCryptoProfile() async {
+    try {
+      final response =
+          await _http.get('/api/crypto/me', null, await _authHeader());
+      if (response.statusCode == 200) {
+        return CryptoProfile.fromJson(
+            jsonDecode(response.body) as Map<String, dynamic>);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// GET /api/crypto/users/{userId}
   Future<CryptoProfile?> getCryptoProfile(String userId) async {
     try {
       final response = await _http.get(
-        '/api/users/$userId/crypto-profile',
+        '/api/crypto/users/$userId',
         null,
         await _authHeader(),
       );
       if (response.statusCode == 200) {
         return CryptoProfile.fromJson(
-          jsonDecode(response.body) as Map<String, dynamic>,
-        );
+            jsonDecode(response.body) as Map<String, dynamic>);
       }
     } catch (_) {}
     return null;
+  }
+
+  /// GET /api/chats/{chatId}/crypto-snapshot
+  Future<ChatCryptoSnapshot?> getChatCryptoSnapshot(String chatId) async {
+    try {
+      final response = await _http.get(
+        '/api/chats/$chatId/crypto-snapshot',
+        null,
+        await _authHeader(),
+      );
+      if (response.statusCode == 200) {
+        return ChatCryptoSnapshot.fromJson(
+            jsonDecode(response.body) as Map<String, dynamic>);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// POST /api/chats/{chatId}/messages/encrypted
+  Future<bool> sendEncryptedMessage(
+      String chatId, Map<String, dynamic> payload) async {
+    try {
+      final response = await _http.post(
+        '/api/chats/$chatId/messages/encrypted',
+        payload,
+        await _authHeader(),
+      );
+      return response.statusCode == 200 || response.statusCode == 201;
+    } catch (_) {}
+    return false;
+  }
+
+  /// GET /api/chats/{chatId}/messages/encrypted?after={after}
+  Future<List<EncryptedMessageModel>> getEncryptedMessages(
+      String chatId, {int after = 0}) async {
+    try {
+      final response = await _http.get(
+        '/api/chats/$chatId/messages/encrypted?after=$after',
+        null,
+        await _authHeader(),
+      );
+      if (response.statusCode == 200) {
+        final list = jsonDecode(response.body) as List<dynamic>;
+        return list
+            .map((e) =>
+                EncryptedMessageModel.fromJson(e as Map<String, dynamic>))
+            .toList();
+      }
+    } catch (_) {}
+    return [];
   }
 }

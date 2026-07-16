@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/chat_model.dart';
+import '../models/encrypted_message_model.dart';
 import '../services/auth_service.dart';
 import '../services/chat_service.dart';
 import '../services/group_prefs.dart';
@@ -249,7 +250,7 @@ class _ChatTile extends StatelessWidget {
       subtitle: last != null
           ? Builder(builder: (ctx) {
               final raw = last.content;
-              final isEncrypted = raw.startsWith('{');
+              final isEncrypted = raw.isEmpty || raw.startsWith('{');
               final preview = isEncrypted ? '🔒 Encrypted message' : raw;
               final label = last.senderId == myUserId ? 'You: $preview' : preview;
               return Text(
@@ -292,6 +293,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final _searchController = TextEditingController();
   StreamSubscription<ChatModel>? _chatSub;
   StreamSubscription<MessageModel>? _msgSub;
+  StreamSubscription<EncryptedMessageModel>? _encryptedMsgSub;
   StreamSubscription<UserAddedEvent>? _userAddedSub;
   StreamSubscription<UserRemovedEvent>? _userRemovedSub;
   StreamSubscription<String>? _chatDeletedSub;
@@ -308,6 +310,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _chatSub?.cancel();
     _msgSub?.cancel();
+    _encryptedMsgSub?.cancel();
     _userAddedSub?.cancel();
     _userRemovedSub?.cancel();
     _chatDeletedSub?.cancel();
@@ -382,10 +385,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     _msgSub = SignalRService.instance.onMessage.listen((msg) {
       if (!mounted) return;
+      if (msg.content.isEmpty) return; // encrypted — handled below
       setState(() {
         final idx = _chats.indexWhere((c) => c.id == msg.chatId);
         if (idx == -1) return;
         _chats[idx].lastMessage = msg;
+        final chat = _chats.removeAt(idx);
+        _chats.insert(0, chat);
+      });
+    });
+
+    _encryptedMsgSub =
+        SignalRService.instance.onEncryptedMessage.listen((em) {
+      if (!mounted) return;
+      setState(() {
+        final idx = _chats.indexWhere((c) => c.id == em.chatId);
+        if (idx == -1) return;
+        _chats[idx].lastMessage = em.toMessageModel();
         final chat = _chats.removeAt(idx);
         _chats.insert(0, chat);
       });
