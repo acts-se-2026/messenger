@@ -1,4 +1,6 @@
-﻿using System.Text;
+﻿using System.Net;
+using Microsoft.AspNetCore.HttpOverrides;
+using System.Text;
 using Backend.Auth;
 using Backend.Data;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -92,6 +94,19 @@ builder.Services.AddSignalR(options =>
         16 * 1024;
 });
 
+builder.Services.Configure<ForwardedHeadersOptions>(
+    options =>
+    {
+        options.ForwardedHeaders =
+            ForwardedHeaders.XForwardedFor |
+            ForwardedHeaders.XForwardedProto;
+
+        options.KnownProxies.Add(
+            IPAddress.Parse("172.30.0.2")
+        );
+    }
+);
+
 builder.Services.AddScoped<IChatMessageService, ChatMessageService>();
 
 builder.Services.AddScoped<IChatRealtimeNotifier, SignalRChatRealtimeNotifier>();
@@ -110,6 +125,7 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI();
 }
 
+app.UseForwardedHeaders();
 app.UseHttpsRedirection();
 app.UseAuthentication();
 app.UseAuthorization();

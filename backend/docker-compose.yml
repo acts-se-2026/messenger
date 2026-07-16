@@ -1,9 +1,55 @@
 services:
   messenger:
     build: .
-    ports:
-      - "7123:7123"
+    restart: unless-stopped
+
+    expose:
+      - "7123"
+
     volumes:
       - ./data:/app/data
+      - ./uploads:/app/uploads
+
     environment:
-      - ConnectionStrings__Default=Data Source=/app/data/messagingapp.db
+      ASPNETCORE_URLS: "http://+:7123"
+
+      ConnectionStrings__Default: "Data Source=/app/data/messagingapp.db"
+
+      Jwt__Key: "${JWT_KEY}"
+      Jwt__Issuer: "MessagingApp"
+      Jwt__Audience: "MessagingApp.Clients"
+
+    networks:
+      app_network:
+        ipv4_address: 172.30.0.3
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+    depends_on:
+      - messenger
+
+    networks:
+      app_network:
+        ipv4_address: 172.30.0.2
+
+volumes:
+  caddy_data:
+  caddy_config:
+
+networks:
+  app_network:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24

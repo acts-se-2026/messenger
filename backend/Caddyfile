@@ -1,0 +1,3 @@
+messengeracts.duckdns.org {
+    reverse_proxy messenger:7123
+}
