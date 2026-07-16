@@ -47,12 +47,8 @@ jobs:
                 username: ${{ secrets.USER }}
                 key: ${{ secrets.SSH_KEY }}
                 script: |
-                    # stop and remove container
-                    docker stop messenger-container || true
-                    docker rm messenger-container || true
-
-                    # pull image
-                    docker pull ${{ secrets.DOCKER_USERNAME }}/messenger:latest
-
-                    # run container
-                    docker run -d --name messenger-container -p 80:8080 ${{ secrets.DOCKER_USERNAME }}/messenger:latest
+                    sudo docker compose down
+                    sudo docker compose pull
+                    sudo docker compose up -d
+                    sudo docker compose ps
+                    sudo docker compose logs -f messenger
