@@ -8,3 +8,4 @@ obj/
 .venv
 TestResults/
 *.trx
+.env
