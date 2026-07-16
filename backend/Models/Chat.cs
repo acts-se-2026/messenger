@@ -5,10 +5,15 @@ namespace Backend.Models;
 
 public class Chat
 {
-    [Key] public Guid Id { get; set; }
+    public Guid Id { get; set; }
 
     public DateTime CreationTime { get; set; } = DateTime.UtcNow;
-    [ConcurrencyCheck] public long NextMessageSeq { get; set; }
-    public List<ChatUser> ChatUsers { get; set; } = new();
-    public List<Message> Messages { get; set; } = new();
+
+    public long NextMessageSeq { get; set; } = 0;
+
+    public long MembershipVersion { get; set; } = 1;
+
+    public List<ChatUser> ChatUsers { get; set; } = [];
+
+    public List<Message> Messages { get; set; } = [];
 }

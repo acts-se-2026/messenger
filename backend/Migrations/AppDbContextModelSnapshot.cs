@@ -26,8 +26,10 @@ namespace WebAPIClient.Migrations
                     b.Property<DateTime>("CreationTime")
                         .HasColumnType("TEXT");
 
+                    b.Property<long>("MembershipVersion")
+                        .HasColumnType("INTEGER");
+
                     b.Property<long>("NextMessageSeq")
-                        .IsConcurrencyToken()
                         .HasColumnType("INTEGER");
 
                     b.HasKey("Id");
@@ -42,6 +44,15 @@ namespace WebAPIClient.Migrations
 
                     b.Property<Guid>("UserId")
                         .HasColumnType("TEXT");
+
+                    b.Property<long?>("HistorySharedFromSeq")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("JoinedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("JoinedAtSeq")
+                        .HasColumnType("INTEGER");
 
                     b.HasKey("ChatId", "UserId");
 
@@ -60,26 +71,110 @@ namespace WebAPIClient.Migrations
                         .HasColumnType("TEXT");
 
                     b.Property<string>("Content")
-                        .IsRequired()
-                        .HasMaxLength(4000)
                         .HasColumnType("TEXT");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<long>("MembershipVersion")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("PayloadCiphertext")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PayloadMac")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PayloadNonce")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("ProtocolVersion")
+                        .HasColumnType("INTEGER");
+
                     b.Property<Guid>("SenderId")
                         .HasColumnType("TEXT");
+
+                    b.Property<int>("SenderKeyVersion")
+                        .HasColumnType("INTEGER");
 
                     b.Property<long>("Seq")
                         .HasColumnType("INTEGER");
 
-                    b.HasKey("MessageId");
+                    b.Property<string>("Signature")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
 
-                    b.HasIndex("ChatId");
+                    b.HasKey("MessageId");
 
                     b.HasIndex("SenderId");
 
+                    b.HasIndex("ChatId", "Seq")
+                        .IsUnique();
+
                     b.ToTable("Messages");
+                });
+
+            modelBuilder.Entity("Backend.Models.MessageKeyEnvelope", b =>
+                {
+                    b.Property<Guid>("MessageId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("RecipientUserId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("RecipientKeyVersion")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("CreatedByUserId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("CreatorKeyVersion")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("EnvelopeSignature")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("EnvelopeType")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("WrappedKeyCiphertext")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("WrappedKeyMac")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("WrappedKeyNonce")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("WrappingEphemeralPublicKey")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("MessageId", "RecipientUserId", "RecipientKeyVersion");
+
+                    b.HasIndex("CreatedByUserId");
+
+                    b.HasIndex("RecipientUserId", "MessageId", "RecipientKeyVersion");
+
+                    b.ToTable("MessageKeyEnvelopes");
                 });
 
             modelBuilder.Entity("Backend.Models.User", b =>
@@ -114,6 +209,39 @@ namespace WebAPIClient.Migrations
                     b.ToTable("Users");
                 });
 
+            modelBuilder.Entity("Backend.Models.UserCryptoProfile", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("EncryptedBackupJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("EncryptionPublicKey")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("KeyVersion")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("SigningPublicKey")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("UserId");
+
+                    b.ToTable("UserCryptoProfiles");
+                });
+
             modelBuilder.Entity("Backend.Models.ChatUser", b =>
                 {
                     b.HasOne("Backend.Models.Chat", "Chat")
@@ -125,7 +253,7 @@ namespace WebAPIClient.Migrations
                     b.HasOne("Backend.Models.User", "User")
                         .WithMany()
                         .HasForeignKey("UserId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
                     b.Navigation("Chat");
@@ -152,11 +280,52 @@ namespace WebAPIClient.Migrations
                     b.Navigation("Sender");
                 });
 
+            modelBuilder.Entity("Backend.Models.MessageKeyEnvelope", b =>
+                {
+                    b.HasOne("Backend.Models.User", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Backend.Models.Message", "Message")
+                        .WithMany("Envelopes")
+                        .HasForeignKey("MessageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Backend.Models.User", "RecipientUser")
+                        .WithMany()
+                        .HasForeignKey("RecipientUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Message");
+
+                    b.Navigation("RecipientUser");
+                });
+
+            modelBuilder.Entity("Backend.Models.UserCryptoProfile", b =>
+                {
+                    b.HasOne("Backend.Models.User", "User")
+                        .WithOne()
+                        .HasForeignKey("Backend.Models.UserCryptoProfile", "UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("Backend.Models.Chat", b =>
                 {
                     b.Navigation("ChatUsers");
 
                     b.Navigation("Messages");
+                });
+
+            modelBuilder.Entity("Backend.Models.Message", b =>
+                {
+                    b.Navigation("Envelopes");
                 });
 #pragma warning restore 612, 618
         }

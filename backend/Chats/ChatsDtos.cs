@@ -19,8 +19,6 @@ public record ChatDto(
 
 public record CreateChatRequest(List<Guid> UserIds);
 
-public record AddUserRequest(Guid UserId);
-
 public record SendMessageRequest(
     Guid ChatId,
     string Content
