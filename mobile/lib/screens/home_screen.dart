@@ -4,70 +4,100 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/chat_model.dart';
 import '../services/auth_service.dart';
 import '../services/chat_service.dart';
+import '../services/group_prefs.dart';
 import '../services/http_service.dart';
 import '../services/signalr_service.dart';
 import 'chat_screen.dart';
 import 'login_screen.dart';
 
+// ─── New-chat dialog ──────────────────────────────────────────────────────────
+
 class _NewChatDialog extends StatefulWidget {
-  const _NewChatDialog();
+  final String myUserId;
+  const _NewChatDialog({required this.myUserId});
 
   @override
   State<_NewChatDialog> createState() => _NewChatDialogState();
 }
 
 class _NewChatDialogState extends State<_NewChatDialog> {
-  final _controller = TextEditingController();
-  bool _loading = false;
+  final _searchController = TextEditingController();
+  List<UserInfo> _allUsers = [];
+  final List<UserInfo> _selected = [];
+  bool _loadingUsers = true;
+  bool _creating = false;
   String? _error;
 
   @override
+  void initState() {
+    super.initState();
+    _loadUsers();
+  }
+
+  @override
   void dispose() {
-    _controller.dispose();
+    _searchController.dispose();
     super.dispose();
   }
 
-  Future<void> _submit() async {
-    final username = _controller.text.trim();
-    if (username.isEmpty) {
-      setState(() => _error = 'Username cannot be empty.');
-      return;
+  Future<void> _loadUsers() async {
+    try {
+      final users = await ChatService.instance.getAllUsers();
+      if (mounted) {
+        setState(() {
+          _allUsers = users.where((u) => u.id != widget.myUserId).toList();
+          _loadingUsers = false;
+        });
+      }
+    } on ConnectionException {
+      if (mounted) setState(() => _loadingUsers = false);
+    } catch (_) {
+      if (mounted) setState(() => _loadingUsers = false);
     }
+  }
 
+  List<UserInfo> get _filtered {
+    final q = _searchController.text.toLowerCase();
+    return _allUsers.where((u) {
+      if (_selected.any((s) => s.id == u.id)) return false;
+      if (q.isEmpty) return true;
+      return u.username.toLowerCase().contains(q);
+    }).toList();
+  }
+
+  void _selectUser(UserInfo user) {
     setState(() {
-      _loading = true;
+      _selected.add(user);
+      _searchController.clear();
       _error = null;
     });
+  }
 
+  Future<void> _create() async {
+    if (_selected.isEmpty) {
+      setState(() => _error = 'Select at least one person.');
+      return;
+    }
+    setState(() {
+      _creating = true;
+      _error = null;
+    });
     try {
-      final userId = await ChatService.instance.findUserByUsername(username);
-
+      final chat = await ChatService.instance
+          .createChat(_selected.map((u) => u.id).toList());
       if (!mounted) return;
-
-      if (userId == null) {
-        setState(() {
-          _loading = false;
-          _error = 'User "$username" not found.';
-        });
-        return;
-      }
-
-      final chat = await ChatService.instance.createChat([userId]);
-
-      if (!mounted) return;
-
       if (chat != null) {
         Navigator.pop(context, chat);
       } else {
         setState(() {
-          _loading = false;
+          _creating = false;
           _error = 'Could not create chat. Please try again.';
         });
       }
     } on ConnectionException {
       if (!mounted) return;
       setState(() {
-        _loading = false;
+        _creating = false;
         _error = 'Failed to connect.';
       });
     }
@@ -75,45 +105,108 @@ class _NewChatDialogState extends State<_NewChatDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final results = _filtered;
+
     return AlertDialog(
       title: const Text('New Chat'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          TextField(
-            controller: _controller,
-            autofocus: true,
-            decoration: InputDecoration(
-              labelText: 'Username',
-              hintText: "Enter the person's username",
-              prefixIcon: const Icon(Icons.person_outline),
-              border: const OutlineInputBorder(),
-              errorText: _error,
+      content: SizedBox(
+        width: double.maxFinite,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (_selected.isNotEmpty)
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: _selected
+                    .map((u) => Chip(
+                          label: Text(u.username),
+                          onDeleted: () => setState(
+                              () => _selected.removeWhere((s) => s.id == u.id)),
+                        ))
+                    .toList(),
+              ),
+            if (_selected.isNotEmpty) const SizedBox(height: 8),
+            TextField(
+              controller: _searchController,
+              autofocus: true,
+              decoration: InputDecoration(
+                labelText: 'Search users',
+                hintText: 'Type a username...',
+                prefixIcon: const Icon(Icons.search),
+                border: const OutlineInputBorder(),
+                errorText: _error,
+              ),
+              onChanged: (_) => setState(() => _error = null),
             ),
-            onSubmitted: (_) => _loading ? null : _submit(),
-          ),
-        ],
+            const SizedBox(height: 8),
+            if (_loadingUsers)
+              const Center(
+                child: Padding(
+                  padding: EdgeInsets.all(16),
+                  child: CircularProgressIndicator(),
+                ),
+              )
+            else
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 200),
+                child: results.isEmpty
+                    ? Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        child: Text(
+                          _searchController.text.isEmpty
+                              ? _allUsers.isEmpty
+                                  ? 'No other users found.'
+                                  : _selected.length == _allUsers.length
+                                      ? 'All users selected.'
+                                      : 'Type to search for people...'
+                              : 'No results for "${_searchController.text}".',
+                          style: TextStyle(color: Colors.grey[600]),
+                        ),
+                      )
+                    : ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: results.length,
+                        itemBuilder: (_, i) => ListTile(
+                          dense: true,
+                          leading: CircleAvatar(
+                            radius: 16,
+                            child: Text(
+                              results[i].username[0].toUpperCase(),
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                          title: Text(results[i].username),
+                          onTap: () => _selectUser(results[i]),
+                        ),
+                      ),
+              ),
+          ],
+        ),
       ),
       actions: [
         TextButton(
-          onPressed: _loading ? null : () => Navigator.pop(context),
+          onPressed: _creating ? null : () => Navigator.pop(context),
           child: const Text('Cancel'),
         ),
         FilledButton(
-          onPressed: _loading ? null : _submit,
-          child: _loading
+          onPressed: (_creating || _selected.isEmpty) ? null : _create,
+          child: _creating
               ? const SizedBox(
                   width: 16,
                   height: 16,
                   child: CircularProgressIndicator(
                       strokeWidth: 2, color: Colors.white),
                 )
-              : const Text('Start Chat'),
+              : Text(_selected.length > 1 ? 'Create Group' : 'Start Chat'),
         ),
       ],
     );
   }
 }
+
+// ─── Chat tile ────────────────────────────────────────────────────────────────
 
 class _ChatTile extends StatelessWidget {
   final ChatModel chat;
@@ -162,7 +255,8 @@ class _ChatTile extends StatelessWidget {
               style: TextStyle(color: Colors.grey[600]),
             )
           : Text('No messages yet',
-              style: TextStyle(color: Colors.grey[500], fontStyle: FontStyle.italic)),
+              style: TextStyle(
+                  color: Colors.grey[500], fontStyle: FontStyle.italic)),
       trailing: last != null
           ? Text(
               _formatTime(last.createdAt),
@@ -174,6 +268,8 @@ class _ChatTile extends StatelessWidget {
   }
 }
 
+// ─── Home screen ──────────────────────────────────────────────────────────────
+
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
@@ -181,7 +277,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<ChatModel> _chats = [];
   bool _loading = true;
   String? _error;
@@ -191,32 +287,84 @@ class _HomeScreenState extends State<HomeScreen> {
   final _searchController = TextEditingController();
   StreamSubscription<ChatModel>? _chatSub;
   StreamSubscription<MessageModel>? _msgSub;
+  StreamSubscription<UserAddedEvent>? _userAddedSub;
+  StreamSubscription<UserRemovedEvent>? _userRemovedSub;
+  StreamSubscription<String>? _chatDeletedSub;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _init();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _chatSub?.cancel();
     _msgSub?.cancel();
+    _userAddedSub?.cancel();
+    _userRemovedSub?.cancel();
+    _chatDeletedSub?.cancel();
     _searchController.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _silentRefresh();
+  }
+
+  // Fetches fresh chat data and merges it into _chats in-place, so open
+  // screens (ChatScreen, GroupInfoScreen) that hold references to the same
+  // ChatModel objects automatically pick up the updated chatters list.
+  Future<void> _silentRefresh() async {
+    try {
+      final freshChats = await ChatService.instance.getChats();
+      if (!mounted) return;
+      final groupIds = await GroupPrefs.getGroupIds();
+      if (!mounted) return;
+
+      for (final fresh in freshChats) {
+        if (groupIds.contains(fresh.id)) {
+          fresh.isGroupChat = true;
+        } else if (fresh.isGroupChat) {
+          GroupPrefs.markAsGroup(fresh.id);
+        }
+      }
+
+      setState(() {
+        for (final fresh in freshChats) {
+          final idx = _chats.indexWhere((c) => c.id == fresh.id);
+          if (idx == -1) {
+            // Chat this user was added to while we weren't subscribed
+            _chats.insert(0, fresh);
+          } else {
+            // Update in-place — ChatScreen/GroupInfoScreen share these objects
+            _chats[idx].chatters
+              ..clear()
+              ..addAll(fresh.chatters);
+            if (fresh.isGroupChat) _chats[idx].isGroupChat = true;
+            if (fresh.lastMessage != null) {
+              _chats[idx].lastMessage = fresh.lastMessage;
+            }
+          }
+        }
+        // Remove chats this user no longer belongs to
+        _chats.removeWhere((c) => !freshChats.any((f) => f.id == c.id));
+      });
+    } catch (_) {}
   }
 
   Future<void> _init() async {
     final prefs = await SharedPreferences.getInstance();
     _myUserId = prefs.getString('userId') ?? '';
 
-    // Connect SignalR in the background — don't block chat list loading.
     SignalRService.instance.connect().catchError((_) {});
 
     _chatSub = SignalRService.instance.onChatCreated.listen((chat) {
       if (!mounted) return;
       setState(() {
-        // Avoid duplicates (server may echo back what we just created)
         if (!_chats.any((c) => c.id == chat.id)) {
           _chats.insert(0, chat);
         }
@@ -229,10 +377,35 @@ class _HomeScreenState extends State<HomeScreen> {
         final idx = _chats.indexWhere((c) => c.id == msg.chatId);
         if (idx == -1) return;
         _chats[idx].lastMessage = msg;
-        // Bubble the chat to the top
         final chat = _chats.removeAt(idx);
         _chats.insert(0, chat);
       });
+    });
+
+    _userAddedSub = SignalRService.instance.onUserAdded.listen((event) {
+      if (!mounted) return;
+      // The backend sends the adder's info (not the added person's) in the
+      // event payload — ignore it and fetch fresh data from the API instead.
+      _silentRefresh();
+    });
+
+    _userRemovedSub = SignalRService.instance.onUserRemoved.listen((event) {
+      if (!mounted) return;
+      setState(() {
+        if (event.userId == _myUserId) {
+          _chats.removeWhere((c) => c.id == event.chatId);
+        } else {
+          final idx = _chats.indexWhere((c) => c.id == event.chatId);
+          if (idx != -1) {
+            _chats[idx].chatters.removeWhere((u) => u.id == event.userId);
+          }
+        }
+      });
+    });
+
+    _chatDeletedSub = SignalRService.instance.onChatDeleted.listen((chatId) {
+      if (!mounted) return;
+      setState(() => _chats.removeWhere((c) => c.id == chatId));
     });
 
     await _loadChats();
@@ -246,7 +419,16 @@ class _HomeScreenState extends State<HomeScreen> {
 
     try {
       final chats = await ChatService.instance.getChats();
-      // Sort newest last-message first
+      // Apply persisted group status (covers groups that shrunk to 2 members).
+      final groupIds = await GroupPrefs.getGroupIds();
+      for (final chat in chats) {
+        if (groupIds.contains(chat.id)) {
+          chat.isGroupChat = true;
+        } else if (chat.isGroupChat) {
+          // 3+ members right now → persist so it survives member loss.
+          GroupPrefs.markAsGroup(chat.id);
+        }
+      }
       chats.sort((a, b) {
         final at = a.lastMessage?.createdAt;
         final bt = b.lastMessage?.createdAt;
@@ -341,7 +523,9 @@ class _HomeScreenState extends State<HomeScreen> {
           _goToLogin();
         } else {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Could not delete account. Please try again.')),
+            const SnackBar(
+                content:
+                    Text('Could not delete account. Please try again.')),
           );
         }
       } on ConnectionException {
@@ -357,19 +541,27 @@ class _HomeScreenState extends State<HomeScreen> {
     final chat = await showDialog<ChatModel>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => const _NewChatDialog(),
+      builder: (_) => _NewChatDialog(myUserId: _myUserId),
     );
 
     if (chat != null && mounted) {
+      // Persist as group if it was created with 3+ members.
+      if (chat.isGroupChat) GroupPrefs.markAsGroup(chat.id);
       if (!_chats.any((c) => c.id == chat.id)) {
         setState(() => _chats.insert(0, chat));
       }
-      Navigator.push(
+      final result = await Navigator.push<String>(
         context,
         MaterialPageRoute(
           builder: (_) => ChatScreen(chat: chat, myUserId: _myUserId),
         ),
       );
+      if (!mounted) return;
+      if (result == 'deleted') {
+        setState(() => _chats.removeWhere((c) => c.id == chat.id));
+      } else {
+        setState(() {});
+      }
     }
   }
 
@@ -411,13 +603,22 @@ class _HomeScreenState extends State<HomeScreen> {
         itemBuilder: (ctx, i) => _ChatTile(
           chat: chats[i],
           myUserId: _myUserId,
-          onTap: () => Navigator.push(
-            ctx,
-            MaterialPageRoute(
-              builder: (_) =>
-                  ChatScreen(chat: chats[i], myUserId: _myUserId),
-            ),
-          ),
+          onTap: () async {
+            final chatId = chats[i].id;
+            final result = await Navigator.push<String>(
+              ctx,
+              MaterialPageRoute(
+                builder: (_) =>
+                    ChatScreen(chat: chats[i], myUserId: _myUserId),
+              ),
+            );
+            if (!mounted) return;
+            if (result == 'deleted') {
+              setState(() => _chats.removeWhere((c) => c.id == chatId));
+            } else {
+              setState(() {});
+            }
+          },
         ),
       ),
     );

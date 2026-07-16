@@ -15,22 +15,19 @@ class ChatService {
     return {'Authorization': 'Bearer $token'};
   }
 
-  Future<String?> findUserByUsername(String username) async {
+  Future<List<UserInfo>> getAllUsers() async {
     try {
       final response = await _http.get('/api/users', null, await _authHeader());
       if (response.statusCode == 200) {
-        final List<dynamic> users = jsonDecode(response.body);
-        final lower = username.toLowerCase();
-        final match = users.firstWhere(
-          (u) => (u['username'] as String).toLowerCase() == lower,
-          orElse: () => null,
-        );
-        return match?['id'] as String?;
+        final list = jsonDecode(response.body) as List<dynamic>;
+        return list
+            .map((u) => UserInfo.fromJson(u as Map<String, dynamic>))
+            .toList();
       }
     } on ConnectionException {
       rethrow;
     } catch (_) {}
-    return null;
+    return [];
   }
 
   Future<ChatModel?> createChat(List<String> userIds) async {
@@ -80,5 +77,45 @@ class ChatService {
       rethrow;
     } catch (_) {}
     return [];
+  }
+
+  Future<bool> addUserToChat(String chatId, String userId) async {
+    try {
+      final response = await _http.post(
+        '/api/chats/$chatId/users',
+        {'userId': userId},
+        await _authHeader(),
+      );
+      return response.statusCode == 201;
+    } on ConnectionException {
+      rethrow;
+    } catch (_) {}
+    return false;
+  }
+
+  Future<bool> removeUserFromChat(String chatId, String userId) async {
+    try {
+      final response = await _http.delete(
+        '/api/chats/$chatId/users/$userId',
+        headers: await _authHeader(),
+      );
+      return response.statusCode == 204;
+    } on ConnectionException {
+      rethrow;
+    } catch (_) {}
+    return false;
+  }
+
+  Future<bool> deleteChat(String chatId) async {
+    try {
+      final response = await _http.delete(
+        '/api/chats/$chatId',
+        headers: await _authHeader(),
+      );
+      return response.statusCode == 204;
+    } on ConnectionException {
+      rethrow;
+    } catch (_) {}
+    return false;
   }
 }

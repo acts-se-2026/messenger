@@ -5,6 +5,18 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import '../config.dart';
 import '../models/chat_model.dart';
 
+class UserAddedEvent {
+  final String chatId;
+  final UserInfo user;
+  const UserAddedEvent({required this.chatId, required this.user});
+}
+
+class UserRemovedEvent {
+  final String chatId;
+  final String userId;
+  const UserRemovedEvent({required this.chatId, required this.userId});
+}
+
 class SignalRService {
   static final SignalRService instance = SignalRService._();
   SignalRService._();
@@ -18,9 +30,15 @@ class SignalRService {
 
   final _messageController = StreamController<MessageModel>.broadcast();
   final _chatCreatedController = StreamController<ChatModel>.broadcast();
+  final _userAddedController = StreamController<UserAddedEvent>.broadcast();
+  final _userRemovedController = StreamController<UserRemovedEvent>.broadcast();
+  final _chatDeletedController = StreamController<String>.broadcast();
 
   Stream<MessageModel> get onMessage => _messageController.stream;
   Stream<ChatModel> get onChatCreated => _chatCreatedController.stream;
+  Stream<UserAddedEvent> get onUserAdded => _userAddedController.stream;
+  Stream<UserRemovedEvent> get onUserRemoved => _userRemovedController.stream;
+  Stream<String> get onChatDeleted => _chatDeletedController.stream;
 
   static const _sep = '\x1e';
 
@@ -51,7 +69,6 @@ class SignalRService {
         cancelOnError: false,
       );
 
-      // Send SignalR JSON hub handshake
       _rawSend({'protocol': 'json', 'version': 1});
 
       return _connectCompleter!.future.timeout(
@@ -83,7 +100,6 @@ class SignalRService {
   void _dispatch(Map<String, dynamic> msg) {
     final type = msg['type'];
 
-    // Handshake response has no 'type'
     if (type == null) {
       _connected = true;
       if (!(_connectCompleter?.isCompleted ?? true)) {
@@ -93,7 +109,7 @@ class SignalRService {
     }
 
     switch ((type as num).toInt()) {
-      case 1: // Server→client invocation (event)
+      case 1:
         final target = ((msg['target'] as String?) ?? '').toLowerCase();
         final args = (msg['arguments'] as List<dynamic>?) ?? [];
         if (args.isEmpty) break;
@@ -105,8 +121,20 @@ class SignalRService {
           _chatCreatedController.add(
             ChatModel.fromJson(args[0] as Map<String, dynamic>),
           );
+        } else if (target == 'useradded' && args.length >= 2) {
+          _userAddedController.add(UserAddedEvent(
+            chatId: args[0] as String,
+            user: UserInfo.fromJson(args[1] as Map<String, dynamic>),
+          ));
+        } else if (target == 'userremoved' && args.length >= 2) {
+          _userRemovedController.add(UserRemovedEvent(
+            chatId: args[0] as String,
+            userId: args[1] as String,
+          ));
+        } else if (target == 'chatdeleted') {
+          _chatDeletedController.add(args[0] as String);
         }
-      case 3: // Completion (response to our invocation)
+      case 3:
         final id = msg['invocationId'] as String?;
         if (id != null) {
           final c = _pending.remove(id);
@@ -116,7 +144,7 @@ class SignalRService {
             c?.complete(msg['result']);
           }
         }
-      case 6: // Ping — ignore
+      case 6:
         break;
     }
   }
@@ -138,8 +166,6 @@ class SignalRService {
     _connectCompleter = null;
   }
 
-  // Sends a message via SignalR. The response arrives as a MessageCreated event
-  // on the onMessage stream — do not double-add it from the return value here.
   Future<void> sendMessage(String chatId, String content) async {
     if (!_connected) await connect();
 

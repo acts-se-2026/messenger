@@ -2,7 +2,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../models/chat_model.dart';
 import '../services/chat_service.dart';
+import '../services/http_service.dart';
 import '../services/signalr_service.dart';
+import 'group_info_screen.dart';
 
 class ChatScreen extends StatefulWidget {
   final ChatModel chat;
@@ -21,17 +23,85 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _loading = true;
   bool _sending = false;
   String? _sendError;
-  StreamSubscription<MessageModel>? _sub;
+
+  // Persists sender names even after users are kicked/leave, so old
+  // message bubbles continue to show who sent them.
+  final Map<String, String> _knownNames = {};
+
+  // True while we are the ones deleting this chat — suppresses the SignalR
+  // "chat deleted" info dialog so we don't get stuck waiting to tap OK.
+  bool _isDeleting = false;
+
+  StreamSubscription<MessageModel>? _msgSub;
+  StreamSubscription<UserAddedEvent>? _userAddedSub;
+  StreamSubscription<UserRemovedEvent>? _userRemovedSub;
+  StreamSubscription<String>? _chatDeletedSub;
+
+  void _rebuildNameCache() {
+    for (final u in widget.chat.chatters) {
+      _knownNames.putIfAbsent(u.id, () => u.username);
+    }
+  }
+
+  // Fetches the latest chatters from the API and updates widget.chat in-place.
+  // Called when UserAdded fires — the event payload is unreliable (backend bug).
+  Future<void> _refreshChatters() async {
+    try {
+      final chats = await ChatService.instance.getChats();
+      if (!mounted) return;
+      final updated = chats.firstWhere(
+        (c) => c.id == widget.chat.id,
+        orElse: () => widget.chat,
+      );
+      if (identical(updated, widget.chat)) return; // chat not found
+      setState(() {
+        widget.chat.chatters
+          ..clear()
+          ..addAll(updated.chatters);
+        if (updated.chatters.length > 2) widget.chat.isGroupChat = true;
+        _rebuildNameCache();
+      });
+    } catch (_) {}
+  }
 
   @override
   void initState() {
     super.initState();
 
-    _sub = SignalRService.instance.onMessage.listen((msg) {
+    _msgSub = SignalRService.instance.onMessage.listen((msg) {
       if (msg.chatId == widget.chat.id && mounted) {
         setState(() => _messages.add(msg));
         _scrollToBottom();
       }
+    });
+
+    _userAddedSub = SignalRService.instance.onUserAdded.listen((event) {
+      if (event.chatId != widget.chat.id || !mounted) return;
+      // Backend sends the adder's info — ignore payload, fetch correct data.
+      _refreshChatters();
+    });
+
+    _userRemovedSub = SignalRService.instance.onUserRemoved.listen((event) {
+      if (event.chatId != widget.chat.id || !mounted) return;
+      if (event.userId == widget.myUserId) {
+        _showInfoDialog(
+          title: 'Removed',
+          message: 'You were removed from this group.',
+        );
+      } else {
+        setState(
+            () => widget.chat.chatters.removeWhere((u) => u.id == event.userId));
+      }
+    });
+
+    _chatDeletedSub = SignalRService.instance.onChatDeleted.listen((chatId) {
+      if (chatId != widget.chat.id || !mounted) return;
+      // If we initiated the delete, _deleteChat() already handles navigation.
+      if (_isDeleting) return;
+      _showInfoDialog(
+        title: 'Conversation Deleted',
+        message: 'This conversation has been deleted.',
+      );
     });
 
     _loadMessages();
@@ -39,16 +109,40 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
-    _sub?.cancel();
+    _msgSub?.cancel();
+    _userAddedSub?.cancel();
+    _userRemovedSub?.cancel();
+    _chatDeletedSub?.cancel();
     _msgController.dispose();
     _scrollController.dispose();
     super.dispose();
   }
 
+  void _showInfoDialog({required String title, required String message}) {
+    if (!mounted) return;
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => AlertDialog(
+        title: Text(title),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.pop(context); // close dialog
+              Navigator.pop(context); // go back to home
+            },
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _loadMessages() async {
+    _rebuildNameCache();
     try {
-      final msgs =
-          await ChatService.instance.getMessages(widget.chat.id);
+      final msgs = await ChatService.instance.getMessages(widget.chat.id);
       if (mounted) {
         setState(() {
           _messages = msgs;
@@ -72,17 +166,61 @@ class _ChatScreenState extends State<ChatScreen> {
     _msgController.clear();
 
     try {
-      // SignalR call — the sent message comes back via the onMessage stream
-      // from the server's MessageCreated broadcast, so we don't add it here.
       await SignalRService.instance.sendMessage(widget.chat.id, text);
     } catch (_) {
-      // Restore text so the user can retry
       if (mounted) {
         _msgController.text = text;
         setState(() => _sendError = 'Failed to send. Check your connection.');
       }
     } finally {
       if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _deleteChat() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('Delete Chat'),
+        content:
+            const Text('Delete this conversation? This cannot be undone.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(context).colorScheme.error),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+
+    _isDeleting = true;
+    try {
+      final success = await ChatService.instance.deleteChat(widget.chat.id);
+      if (!mounted) return;
+      if (success) {
+        // Pass 'deleted' back so HomeScreen can remove the chat immediately
+        // without waiting for the SignalR event.
+        Navigator.pop(context, 'deleted');
+      } else {
+        _isDeleting = false;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not delete chat.')),
+        );
+      }
+    } on ConnectionException {
+      _isDeleting = false;
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Failed to connect.')),
+        );
+      }
     }
   }
 
@@ -109,7 +247,8 @@ class _ChatScreenState extends State<ChatScreen> {
               radius: 18,
               child: Text(
                 widget.chat.initials(widget.myUserId),
-                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                style:
+                    const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
               ),
             ),
             const SizedBox(width: 12),
@@ -121,6 +260,39 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           ],
         ),
+        actions: [
+          if (widget.chat.isGroupChat)
+            IconButton(
+              icon: const Icon(Icons.group),
+              tooltip: 'Group Info',
+              onPressed: () async {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => GroupInfoScreen(
+                      chat: widget.chat,
+                      myUserId: widget.myUserId,
+                    ),
+                  ),
+                );
+                if (mounted) {
+                  setState(() => _rebuildNameCache());
+                }
+              },
+            )
+          else
+            PopupMenuButton<String>(
+              onSelected: (v) {
+                if (v == 'delete') _deleteChat();
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: 'delete',
+                  child: Text('Delete Chat'),
+                ),
+              ],
+            ),
+        ],
       ),
       body: Column(
         children: [
@@ -140,15 +312,23 @@ class _ChatScreenState extends State<ChatScreen> {
                         padding: const EdgeInsets.symmetric(
                             vertical: 12, horizontal: 8),
                         itemCount: _messages.length,
-                        itemBuilder: (_, i) => _MessageBubble(
-                          message: _messages[i],
-                          isMe: _messages[i].senderId == widget.myUserId,
-                        ),
+                        itemBuilder: (_, i) {
+                          final msg = _messages[i];
+                          final isMe = msg.senderId == widget.myUserId;
+                          return _MessageBubble(
+                            message: msg,
+                            isMe: isMe,
+                            senderName: widget.chat.isGroupChat && !isMe
+                                ? _knownNames[msg.senderId]
+                                : null,
+                          );
+                        },
                       ),
           ),
           if (_sendError != null)
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
               child: Text(
                 _sendError!,
                 style: const TextStyle(color: Colors.red, fontSize: 12),
@@ -170,8 +350,13 @@ class _ChatScreenState extends State<ChatScreen> {
 class _MessageBubble extends StatelessWidget {
   final MessageModel message;
   final bool isMe;
+  final String? senderName;
 
-  const _MessageBubble({required this.message, required this.isMe});
+  const _MessageBubble({
+    required this.message,
+    required this.isMe,
+    this.senderName,
+  });
 
   String _formatTime(DateTime t) {
     return '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
@@ -186,40 +371,59 @@ class _MessageBubble extends StatelessWidget {
 
     return Align(
       alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.of(context).size.width * 0.75,
-        ),
-        margin: const EdgeInsets.symmetric(vertical: 3, horizontal: 6),
-        padding:
-            const EdgeInsets.symmetric(vertical: 10, horizontal: 14),
-        decoration: BoxDecoration(
-          color: bubbleColor,
-          borderRadius: BorderRadius.only(
-            topLeft: const Radius.circular(18),
-            topRight: const Radius.circular(18),
-            bottomLeft: Radius.circular(isMe ? 18 : 4),
-            bottomRight: Radius.circular(isMe ? 4 : 18),
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment:
-              isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-          children: [
-            Text(
-              message.content,
-              style: TextStyle(color: textColor, fontSize: 16),
-            ),
-            const SizedBox(height: 3),
-            Text(
-              _formatTime(message.createdAt),
-              style: TextStyle(
-                color: textColor.withValues(alpha: 0.6),
-                fontSize: 11,
+      child: Column(
+        crossAxisAlignment:
+            isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (senderName != null)
+            Padding(
+              padding: const EdgeInsets.only(left: 14, bottom: 2),
+              child: Text(
+                senderName!,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.grey[600],
+                ),
               ),
             ),
-          ],
-        ),
+          Container(
+            constraints: BoxConstraints(
+              maxWidth: MediaQuery.of(context).size.width * 0.75,
+            ),
+            margin: const EdgeInsets.symmetric(vertical: 3, horizontal: 6),
+            padding:
+                const EdgeInsets.symmetric(vertical: 10, horizontal: 14),
+            decoration: BoxDecoration(
+              color: bubbleColor,
+              borderRadius: BorderRadius.only(
+                topLeft: const Radius.circular(18),
+                topRight: const Radius.circular(18),
+                bottomLeft: Radius.circular(isMe ? 18 : 4),
+                bottomRight: Radius.circular(isMe ? 4 : 18),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment:
+                  isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+              children: [
+                Text(
+                  message.content,
+                  style: TextStyle(color: textColor, fontSize: 16),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  _formatTime(message.createdAt),
+                  style: TextStyle(
+                    color: textColor.withValues(alpha: 0.6),
+                    fontSize: 11,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
