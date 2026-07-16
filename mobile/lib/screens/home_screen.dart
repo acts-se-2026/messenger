@@ -6,6 +6,7 @@ import '../services/auth_service.dart';
 import '../services/chat_service.dart';
 import '../services/group_prefs.dart';
 import '../services/http_service.dart';
+import '../services/key_service.dart';
 import '../services/signalr_service.dart';
 import 'chat_screen.dart';
 import 'login_screen.dart';
@@ -246,14 +247,18 @@ class _ChatTile extends StatelessWidget {
       ),
       title: Text(name, style: const TextStyle(fontWeight: FontWeight.w600)),
       subtitle: last != null
-          ? Text(
-              last.senderId == myUserId
-                  ? 'You: ${last.content}'
-                  : last.content,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: Colors.grey[600]),
-            )
+          ? Builder(builder: (ctx) {
+              final raw = last.content;
+              final isEncrypted = raw.startsWith('{');
+              final preview = isEncrypted ? '🔒 Encrypted message' : raw;
+              final label = last.senderId == myUserId ? 'You: $preview' : preview;
+              return Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: Colors.grey[600]),
+              );
+            })
           : Text('No messages yet',
               style: TextStyle(
                   color: Colors.grey[500], fontStyle: FontStyle.italic)),
@@ -359,6 +364,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _init() async {
     final prefs = await SharedPreferences.getInstance();
     _myUserId = prefs.getString('userId') ?? '';
+
+    // Ensure crypto keys exist and are uploaded (covers app-restart with a
+    // cached auth token where AuthService.login was never called this session).
+    KeyService.instance.ensureIdentity().ignore();
 
     SignalRService.instance.connect().catchError((_) {});
 

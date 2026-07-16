@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'http_service.dart';
 import 'crypto_service.dart';
+import 'key_service.dart';
 import 'signalr_service.dart';
 
 class AuthService {
@@ -44,6 +45,9 @@ class AuthService {
         prefs.setString("expiresAt", data["expiresAt"]);
       }
 
+      // Fire-and-forget — don't block the login flow on key generation.
+      KeyService.instance.ensureIdentity().ignore();
+
       return true;
     }
 
@@ -52,6 +56,7 @@ class AuthService {
 
   Future<void> logout() async {
     SignalRService.instance.disconnect();
+    KeyService.instance.clearIdentity();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove("token");
     await prefs.remove("userId");
@@ -93,6 +98,8 @@ class AuthService {
         if (data["expiresAt"] != null) {
           prefs.setString("expiresAt", data["expiresAt"]);
         }
+
+        KeyService.instance.ensureIdentity().ignore();
       }
 
       return true;
@@ -113,6 +120,7 @@ class AuthService {
 
     if (response.statusCode == 204) {
       SignalRService.instance.disconnect();
+      await KeyService.instance.deleteIdentity();
       await prefs.remove("token");
       await prefs.remove("userId");
       await prefs.remove("username");

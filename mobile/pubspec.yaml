@@ -38,6 +38,10 @@ dependencies:
   web_socket_channel: ^3.0.3
   shared_preferences: ^2.5.3
   crypto: ^3.0.3
+  cryptography: ^2.9.0
+  cryptography_flutter: ^2.3.4
+  flutter_secure_storage: ^10.3.1
+  uuid: ^4.6.0
 
 dev_dependencies:
   flutter_test:

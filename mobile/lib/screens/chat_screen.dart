@@ -1,8 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:uuid/uuid.dart';
+import '../crypto/e2ee_service.dart';
 import '../models/chat_model.dart';
 import '../services/chat_service.dart';
 import '../services/http_service.dart';
+import '../services/key_service.dart';
 import '../services/signalr_service.dart';
 import 'group_info_screen.dart';
 
@@ -31,6 +35,9 @@ class _ChatScreenState extends State<ChatScreen> {
   // True while we are the ones deleting this chat — suppresses the SignalR
   // "chat deleted" info dialog so we don't get stuck waiting to tap OK.
   bool _isDeleting = false;
+
+  // Maps messageId → decrypted plaintext so the ListView can stay sync.
+  final Map<String, String> _decryptedContent = {};
 
   StreamSubscription<MessageModel>? _msgSub;
   StreamSubscription<UserAddedEvent>? _userAddedSub;
@@ -64,15 +71,73 @@ class _ChatScreenState extends State<ChatScreen> {
     } catch (_) {}
   }
 
+  /// Decrypts a single message. Returns the plaintext, or the raw content if
+  /// the message is not encrypted, or '🔒 Encrypted' if decryption fails.
+  Future<String> _decryptSingle(MessageModel msg) async {
+    final raw = msg.content;
+    if (!raw.startsWith('{')) return raw;
+    try {
+      final payload = jsonDecode(raw) as Map<String, dynamic>;
+      if (payload['protocolVersion'] is! int) return raw;
+      final identity = KeyService.instance.localIdentity ??
+          await KeyService.instance.loadIdentity();
+      if (identity == null) return '🔒 Encrypted';
+      final senderProfile =
+          await KeyService.instance.getCryptoProfile(msg.senderId);
+      if (senderProfile == null) return '🔒 Encrypted';
+      return await E2eeService.instance.decryptMessage(
+        message: payload,
+        ownIdentity: identity,
+        myUserId: widget.myUserId,
+        senderProfile: senderProfile,
+      );
+    } catch (_) {
+      return '🔒 Encrypted';
+    }
+  }
+
+  /// Encrypts [text] for all chat members.
+  /// Falls back to the original plaintext if any member has no key profile yet
+  /// or if encryption fails for any reason.
+  Future<String> _encryptOrPlaintext(String text) async {
+    try {
+      final identity = await KeyService.instance.ensureIdentity();
+      final memberIds = widget.chat.chatters.map((u) => u.id).toList();
+      final profiles = await KeyService.instance.getCryptoProfiles(memberIds);
+      if (profiles.length < memberIds.length) return text;
+      final messageId = const Uuid().v4();
+      final payload = await E2eeService.instance.encryptMessage(
+        messageId: messageId,
+        chatId: widget.chat.id,
+        senderId: widget.myUserId,
+        plaintext: text,
+        senderIdentity: identity,
+        chatMembers: profiles,
+      );
+      return jsonEncode(payload);
+    } catch (_) {
+      return text;
+    }
+  }
+
+  /// Decrypts a newly-arrived message then adds it to the UI state.
+  Future<void> _handleIncomingMessage(MessageModel msg) async {
+    final content = await _decryptSingle(msg);
+    if (!mounted) return;
+    setState(() {
+      _messages.add(msg);
+      _decryptedContent[msg.messageId] = content;
+    });
+    _scrollToBottom();
+  }
+
   @override
   void initState() {
     super.initState();
 
     _msgSub = SignalRService.instance.onMessage.listen((msg) {
-      if (msg.chatId == widget.chat.id && mounted) {
-        setState(() => _messages.add(msg));
-        _scrollToBottom();
-      }
+      if (msg.chatId != widget.chat.id || !mounted) return;
+      _handleIncomingMessage(msg);
     });
 
     _userAddedSub = SignalRService.instance.onUserAdded.listen((event) {
@@ -141,11 +206,21 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _loadMessages() async {
     _rebuildNameCache();
+    // Warm the key cache in the background while we fetch messages.
+    KeyService.instance
+        .getCryptoProfiles(widget.chat.chatters.map((u) => u.id).toList())
+        .ignore();
     try {
       final msgs = await ChatService.instance.getMessages(widget.chat.id);
+      if (!mounted) return;
+      final decrypted = <String, String>{};
+      for (final msg in msgs) {
+        decrypted[msg.messageId] = await _decryptSingle(msg);
+      }
       if (mounted) {
         setState(() {
           _messages = msgs;
+          _decryptedContent.addAll(decrypted);
           _loading = false;
         });
         _scrollToBottom();
@@ -166,7 +241,8 @@ class _ChatScreenState extends State<ChatScreen> {
     _msgController.clear();
 
     try {
-      await SignalRService.instance.sendMessage(widget.chat.id, text);
+      final content = await _encryptOrPlaintext(text);
+      await SignalRService.instance.sendMessage(widget.chat.id, content);
     } catch (_) {
       if (mounted) {
         _msgController.text = text;
@@ -321,6 +397,8 @@ class _ChatScreenState extends State<ChatScreen> {
                             senderName: widget.chat.isGroupChat && !isMe
                                 ? _knownNames[msg.senderId]
                                 : null,
+                            displayContent: _decryptedContent[msg.messageId] ??
+                                msg.content,
                           );
                         },
                       ),
@@ -351,10 +429,12 @@ class _MessageBubble extends StatelessWidget {
   final MessageModel message;
   final bool isMe;
   final String? senderName;
+  final String displayContent;
 
   const _MessageBubble({
     required this.message,
     required this.isMe,
+    required this.displayContent,
     this.senderName,
   });
 
@@ -409,7 +489,7 @@ class _MessageBubble extends StatelessWidget {
                   isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
               children: [
                 Text(
-                  message.content,
+                  displayContent,
                   style: TextStyle(color: textColor, fontSize: 16),
                 ),
                 const SizedBox(height: 3),
