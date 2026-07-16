@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'http_service.dart';
 import 'crypto_service.dart';
+import 'signalr_service.dart';
 
 class AuthService {
   final HttpService _http = HttpService.instance;
@@ -50,6 +51,7 @@ class AuthService {
   }
 
   Future<void> logout() async {
+    SignalRService.instance.disconnect();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove("token");
     await prefs.remove("userId");
@@ -110,6 +112,7 @@ class AuthService {
     );
 
     if (response.statusCode == 204) {
+      SignalRService.instance.disconnect();
       await prefs.remove("token");
       await prefs.remove("userId");
       await prefs.remove("username");
