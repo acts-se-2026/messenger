@@ -1,13 +1,9 @@
 services:
   messenger:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    image: satya0407/messenger:${TAG:-latest}
+    build: .
     ports:
       - "7123:7123"
     volumes:
       - ./data:/app/data
     environment:
       - ConnectionStrings__Default=Data Source=/app/data/messagingapp.db
-    pull_policy: always
