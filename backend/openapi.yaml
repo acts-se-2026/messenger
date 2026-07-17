@@ -891,6 +891,7 @@ components:
         - payloadMac
         - signature
         - envelopes
+        - replyingToMessageId
       properties:
         messageId:
           type: string
@@ -919,6 +920,10 @@ components:
           description: Exactly one envelope per current chat member, including the sender.
           items:
             $ref: '#/components/schemas/EncryptedEnvelopeInput'
+        ReplyingToMessageId:
+          type: string
+          format: uuid
+          description: the message we want to reply to
       additionalProperties: false
 
     EditEncryptedMessageRequest:
