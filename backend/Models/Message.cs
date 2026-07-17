@@ -49,4 +49,5 @@ public class Message
     public DateTime? EditedAt { get; set; }
     public bool IsDeleted { get; set; } = false;
     public DateTime? DeletedAt { get; set; }
+    public Guid? ReplyingTo { get; set; } = null;
 }

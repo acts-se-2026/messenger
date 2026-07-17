@@ -36,3 +36,5 @@ public record EditEncryptedMessageRequest(
     string PayloadMac,
     string Signature
 );
+
+public record ReplyEncryptedMessageRequest(Guid chatId, Guid messageId, Guid replyMessageId, CancellationToken token);

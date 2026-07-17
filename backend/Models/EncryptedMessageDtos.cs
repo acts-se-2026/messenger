@@ -50,7 +50,8 @@ public record EncryptedMessageDto(
     bool IsEdited,
     DateTime? EditedAt,
     bool IsDeleted,
-    DateTime? DeletedAt
+    DateTime? DeletedAt,
+    Guid? ReplyingTo
 );
 
 public record HistoryEnvelopeRequest(

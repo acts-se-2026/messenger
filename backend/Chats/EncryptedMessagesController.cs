@@ -670,7 +670,7 @@ public class EncryptedMessagesController : ControllerBase
         }
     }
 
-    [HttpPut("{messageId:guid}/encrypted")]
+    [HttpPut("{messageId:guid}/encrypted/edit")]
     public async Task<ActionResult<EncryptedMessageDto>> EditEncrypted(
         Guid chatId,
         Guid messageId,
@@ -761,6 +761,8 @@ public class EncryptedMessagesController : ControllerBase
         message.PayloadMac = string.Empty;
         message.Signature = string.Empty;
 
+        var recipientIds = message.Envelopes.Select(m => m.RecipientUserId.ToString("D"));
+
         // The envelopes (wrapped keys) are also no longer needed — delete them
         // too, so nobody's key material for this message lingers in the DB.
         _db.MessageKeyEnvelopes.RemoveRange(message.Envelopes);
@@ -768,10 +770,57 @@ public class EncryptedMessagesController : ControllerBase
         await _db.SaveChangesAsync(cancellationToken);
 
         await _hub.Clients
-            .Group(chatId.ToString()) // or however you're grouping chat members
+            .Users(recipientIds)
             .SendAsync("MessageDeleted", new { chatId, messageId }, cancellationToken);
 
         return NoContent();
+    }
+
+    [HttpPut("{messageId:guid}/encrypted/reply")]
+    public async Task<ActionResult> ReplyToMessage(ReplyEncryptedMessageRequest request)
+    {
+        Guid userId = GetUserId();
+
+        // var isUserInChat = _db.ChatUsers
+        //     .Where(c => c.ChatId == request.chatId)
+        //     .AnyAsync(c => c.UserId == userId);
+
+        // if (!(bool)isUserInChat)
+        // {
+            
+        // }
+
+        var message = await _db.Messages
+            .Include(m => m.Envelopes)
+            .SingleOrDefaultAsync(
+                m => m.MessageId == request.messageId && m.ChatId == request.chatId,
+                request.token);
+        
+        if (message is null)
+        {
+            return NotFound("Message not found");
+        }
+
+        var replyMessage = await _db.Messages
+            .Include(m => m.Envelopes)
+            .SingleOrDefaultAsync(
+                m => m.MessageId == request.messageId && m.ChatId == request.chatId,
+                request.token);
+
+        if (replyMessage is null)
+        {
+            return NotFound("Reply message not found");
+        }
+
+        message.ReplyingTo = replyMessage.MessageId;
+
+        await _db.SaveChangesAsync(request.token);
+
+        await _hub.Clients
+            .Group(request.chatId.ToString()) // or however you're grouping chat members
+            .SendAsync("MessageEdited", new { request.chatId, request.messageId }, request.token);
+
+        return Ok("Message Edited");
     }
 
     private static EncryptedMessageDto MapMessage(
@@ -806,7 +855,8 @@ public class EncryptedMessagesController : ControllerBase
             message.IsEdited,
             message.EditedAt,
             message.IsDeleted,
-            message.DeletedAt
+            message.DeletedAt,
+            message.ReplyingTo
         );
     }
 
