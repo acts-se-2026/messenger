@@ -48,6 +48,19 @@ public sealed class SignalRChatRealtimeNotifier
             .ChatDeleted(chatId);
     }
 
+    public Task MessageEditedAsync(IEnumerable<Guid> recipientIds, Guid chatId, Guid messageId)
+    {
+        return _hub.Clients
+            .Users(ToSignalRUserIds(recipientIds))
+            .MessageEdited(chatId, messageId);
+    }
+    public Task MessageDeletedAsync(IEnumerable<Guid> recipientIds, Guid chatId, Guid messageId)
+    {
+        return _hub.Clients
+            .Users(ToSignalRUserIds(recipientIds))
+            .MessageDeleted(chatId, messageId);
+    }
+
     private static IReadOnlyList<string> ToSignalRUserIds(IEnumerable<Guid> userIds)
     {
         return userIds
