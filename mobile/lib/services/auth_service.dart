@@ -29,8 +29,10 @@ class AuthService {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString("token", token);
 
-      if (data["userId"] != null) {
-        prefs.setString("userId", data["userId"]);
+      final userId = data["userId"] as String?;
+      if (userId != null) {
+        prefs.setString("userId", userId);
+        KeyService.instance.setCurrentUser(userId);
       }
 
       if (data["username"] != null) {
@@ -83,8 +85,10 @@ class AuthService {
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString("token", token);
 
-        if (data["userId"] != null) {
-          prefs.setString("userId", data["userId"]);
+        final userId = data["userId"] as String?;
+        if (userId != null) {
+          prefs.setString("userId", userId);
+          KeyService.instance.setCurrentUser(userId);
         }
 
         if (data["username"] != null) {

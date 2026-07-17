@@ -6,28 +6,38 @@ import 'identity_bundle.dart';
 
 class IdentityStorage {
   static const _storage = FlutterSecureStorage();
-  static const _storageKey = 'messenger_identity_v1';
 
-  Future<void> save(IdentityBundle identity) async {
+  // Legacy key used before per-user storage was introduced.
+  static const _legacyKey = 'messenger_identity_v1';
+
+  static String _userKey(String userId) => 'messenger_identity_v1_$userId';
+
+  Future<void> save(IdentityBundle identity, {required String userId}) async {
     await _storage.write(
-      key: _storageKey,
+      key: _userKey(userId),
       value: jsonEncode(identity.toJson()),
     );
   }
 
-  Future<IdentityBundle?> load() async {
-    final value = await _storage.read(key: _storageKey);
+  Future<IdentityBundle?> load({required String userId}) async {
+    var value = await _storage.read(key: _userKey(userId));
 
+    // One-time migration from the old shared key to a per-user key.
     if (value == null) {
-      return null;
+      value = await _storage.read(key: _legacyKey);
+      if (value != null) {
+        await _storage.write(key: _userKey(userId), value: value);
+        await _storage.delete(key: _legacyKey);
+      }
     }
 
+    if (value == null) return null;
     return IdentityBundle.fromJson(
       jsonDecode(value) as Map<String, dynamic>,
     );
   }
 
-  Future<void> delete() async {
-    await _storage.delete(key: _storageKey);
+  Future<void> delete({required String userId}) async {
+    await _storage.delete(key: _userKey(userId));
   }
 }

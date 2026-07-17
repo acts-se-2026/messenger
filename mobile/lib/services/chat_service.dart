@@ -122,8 +122,9 @@ class ChatService {
     return false;
   }
 
-  /// POST /api/crypto/me — registers public keys. 200=success, 409=already registered (both OK).
-  Future<bool> registerCryptoProfile(
+  /// POST /api/crypto/me — registers public keys.
+  /// Returns: true = 200 (registered fresh), null = 409 (profile already exists), false = error.
+  Future<bool?> registerCryptoProfile(
       IdentityBundle identity, String encryptedBackupJson) async {
     try {
       final response = await _http.post(
@@ -136,7 +137,8 @@ class ChatService {
         },
         await _authHeader(),
       );
-      return response.statusCode == 200 || response.statusCode == 409;
+      if (response.statusCode == 200) return true;
+      if (response.statusCode == 409) return null; // profile already exists
     } catch (_) {}
     return false;
   }
@@ -195,14 +197,15 @@ class ChatService {
         payload,
         await _authHeader(),
       );
-      return response.statusCode == 200 || response.statusCode == 201;
+    return response.statusCode == 200 || response.statusCode == 201;
     } catch (_) {}
     return false;
   }
 
   /// GET /api/chats/{chatId}/messages/encrypted?after={after}
+  /// Default after=-1 so Seq > -1 returns ALL messages including seq=0.
   Future<List<EncryptedMessageModel>> getEncryptedMessages(
-      String chatId, {int after = 0}) async {
+      String chatId, {int after = -1}) async {
     try {
       final response = await _http.get(
         '/api/chats/$chatId/messages/encrypted?after=$after',

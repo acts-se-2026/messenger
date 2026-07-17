@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../crypto/e2ee_service.dart';
 import '../models/chat_model.dart';
 import '../models/encrypted_message_model.dart';
 import '../services/auth_service.dart';
@@ -364,13 +365,43 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } catch (_) {}
   }
 
+  void _showKeyMismatchBanner() {
+    final scheme = Theme.of(context).colorScheme;
+    ScaffoldMessenger.of(context).showMaterialBanner(
+      MaterialBanner(
+        backgroundColor: scheme.errorContainer,
+        leading: Icon(Icons.warning_rounded, color: scheme.onErrorContainer),
+        content: Text(
+          'Encryption keys mismatch — E2EE messages cannot be decrypted. '
+          'Delete your account and re-register to restore end-to-end encryption.',
+          style: TextStyle(color: scheme.onErrorContainer),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () =>
+                ScaffoldMessenger.of(context).hideCurrentMaterialBanner(),
+            child: Text('Dismiss',
+                style: TextStyle(color: scheme.onErrorContainer)),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _init() async {
     final prefs = await SharedPreferences.getInstance();
     _myUserId = prefs.getString('userId') ?? '';
 
-    // Ensure crypto keys exist and are uploaded (covers app-restart with a
-    // cached auth token where AuthService.login was never called this session).
-    KeyService.instance.ensureIdentity().ignore();
+    // Bind the singleton to this user's ID so each account gets its own keys.
+    KeyService.instance.setCurrentUser(_myUserId);
+
+    // Ensure crypto keys exist and are uploaded. If 409 (profile exists) is
+    // returned, also verify the server keys still match our local keys.
+    KeyService.instance.ensureIdentity().then((_) {
+      if (mounted && KeyService.instance.keysMismatch) {
+        _showKeyMismatchBanner();
+      }
+    }).catchError((_) {});
 
     SignalRService.instance.connect().catchError((_) {});
 
@@ -401,10 +432,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       setState(() {
         final idx = _chats.indexWhere((c) => c.id == em.chatId);
         if (idx == -1) return;
-        _chats[idx].lastMessage = em.toMessageModel();
+        _chats[idx].lastMessage = em.toMessageModel(); // placeholder
         final chat = _chats.removeAt(idx);
         _chats.insert(0, chat);
       });
+      // Replace placeholder with decrypted text once available.
+      _decryptAndUpdatePreview(em);
     });
 
     _userAddedSub = SignalRService.instance.onUserAdded.listen((event) {
@@ -467,6 +500,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _chats = chats;
           _loading = false;
         });
+        // Background-decrypt encrypted last-message previews.
+        for (final chat in chats) {
+          if (chat.lastMessage?.content.isEmpty == true) {
+            _decryptLastMessage(chat);
+          }
+        }
       }
     } on ConnectionException {
       if (mounted) {
@@ -514,6 +553,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
     if (ok == true) {
       await AuthService().logout();
+      KeyService.instance.clearIdentity();
       if (mounted) _goToLogin();
     }
   }
@@ -545,6 +585,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final success = await AuthService().deleteAccount();
         if (!mounted) return;
         if (success) {
+          KeyService.instance.clearIdentity();
           _goToLogin();
         } else {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -588,6 +629,79 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         setState(() {});
       }
     }
+  }
+
+  // Decrypts the last encrypted message for [chat] and updates the preview.
+  Future<void> _decryptLastMessage(ChatModel chat) async {
+    try {
+      final lastMsg = chat.lastMessage;
+      if (lastMsg == null || lastMsg.content.isNotEmpty) return;
+      final seq = lastMsg.seq;
+      final enc = await ChatService.instance
+          .getEncryptedMessages(chat.id, after: seq > 0 ? seq - 1 : -1);
+      if (enc.isEmpty || !mounted) return;
+      final target = enc.firstWhere(
+        (e) => e.messageId == lastMsg.messageId,
+        orElse: () => enc.last,
+      );
+      final identity = KeyService.instance.localIdentity ??
+          await KeyService.instance.loadIdentity();
+      if (identity == null || !mounted) return;
+      final senderProfile =
+          await KeyService.instance.getCryptoProfile(target.senderId);
+      if (senderProfile == null || !mounted) return;
+      final plaintext = await E2eeService.instance.decryptMessage(
+        message: target,
+        ownIdentity: identity,
+        senderProfile: senderProfile,
+      );
+      if (!mounted) return;
+      setState(() {
+        final idx = _chats.indexWhere((c) => c.id == chat.id);
+        if (idx != -1) {
+          _chats[idx].lastMessage = MessageModel(
+            messageId: target.messageId,
+            chatId: target.chatId,
+            senderId: target.senderId,
+            seq: target.seq,
+            content: plaintext,
+            createdAt: target.createdAt,
+          );
+        }
+      });
+    } catch (_) {}
+  }
+
+  // Decrypts a newly-arrived encrypted message and updates the preview.
+  Future<void> _decryptAndUpdatePreview(EncryptedMessageModel em) async {
+    try {
+      final identity = KeyService.instance.localIdentity ??
+          await KeyService.instance.loadIdentity();
+      if (identity == null || !mounted) return;
+      final senderProfile =
+          await KeyService.instance.getCryptoProfile(em.senderId);
+      if (senderProfile == null || !mounted) return;
+      final plaintext = await E2eeService.instance.decryptMessage(
+        message: em,
+        ownIdentity: identity,
+        senderProfile: senderProfile,
+      );
+      if (!mounted) return;
+      setState(() {
+        final idx = _chats.indexWhere((c) => c.id == em.chatId);
+        if (idx != -1 &&
+            _chats[idx].lastMessage?.messageId == em.messageId) {
+          _chats[idx].lastMessage = MessageModel(
+            messageId: em.messageId,
+            chatId: em.chatId,
+            senderId: em.senderId,
+            seq: em.seq,
+            content: plaintext,
+            createdAt: em.createdAt,
+          );
+        }
+      });
+    } catch (_) {}
   }
 
   Widget _buildBody() {
