@@ -73,6 +73,8 @@ public class EncryptedMessagesController : ControllerBase
             );
         }
 
+        
+
         await using var transaction =
             await _db.Database.BeginTransactionAsync(
                 IsolationLevel.Serializable,
@@ -163,6 +165,23 @@ public class EncryptedMessagesController : ControllerBase
             );
         }
 
+        if (request.ReplyingToMessageId is Guid replyId)
+        {
+            bool replyTargetExists = await _db.Messages.AnyAsync(
+                message =>
+                    message.ChatId == chatId &&
+                    message.MessageId == replyId,
+                cancellationToken
+            );
+
+            if (!replyTargetExists)
+            {
+                return BadRequest(
+                    "The replied-to message does not exist in this chat."
+                );
+            }
+        }
+
         foreach (var envelope in request.Envelopes)
         {
             UserCryptoProfile recipientProfile =
@@ -217,7 +236,8 @@ public class EncryptedMessagesController : ControllerBase
                 request.PayloadCiphertext,
             PayloadMac = request.PayloadMac,
             Signature = request.Signature,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = DateTime.UtcNow,
+            ReplyingTo = request.ReplyingToMessageId
         };
 
         foreach (var requestEnvelope
@@ -670,7 +690,7 @@ public class EncryptedMessagesController : ControllerBase
         }
     }
 
-    [HttpPut("{messageId:guid}/encrypted/edit")]
+    [HttpPut("{messageId:guid}/encrypted")]
     public async Task<ActionResult<EncryptedMessageDto>> EditEncrypted(
         Guid chatId,
         Guid messageId,
@@ -678,6 +698,18 @@ public class EncryptedMessagesController : ControllerBase
         CancellationToken cancellationToken)
     {
         Guid userId = GetUserId();
+
+        bool isCurrentMember = await _db.ChatUsers.AnyAsync(
+            membership =>
+                membership.ChatId == chatId &&
+                membership.UserId == userId,
+            cancellationToken
+        );
+
+        if (!isCurrentMember)
+        {
+            return Forbid();
+        }
 
         if (!TryDecodeExact(request.PayloadNonce, 12, out _) ||
             !TryDecodeExact(request.PayloadMac, 16, out _) ||
@@ -701,6 +733,11 @@ public class EncryptedMessagesController : ControllerBase
         if (message is null)
             return NotFound();
 
+        if (message.IsDeleted)
+        {
+            return Conflict("A deleted message cannot be edited.");
+        }
+
         // Only the original sender can edit — this is the important auth check
         if (message.SenderId != userId)
             return Forbid();
@@ -716,8 +753,35 @@ public class EncryptedMessagesController : ControllerBase
 
         EncryptedMessageDto? senderResult = null;
 
+        var currentMembers = await (
+            from chatUser in _db.ChatUsers
+            join profile in _db.UserCryptoProfiles
+                on chatUser.UserId equals profile.UserId
+            where chatUser.ChatId == chatId
+            select new
+            {
+                chatUser.UserId,
+                profile.KeyVersion
+            }
+        )
+        .ToDictionaryAsync(
+            item => item.UserId,
+            item => item.KeyVersion,
+            cancellationToken
+        );
+
+
         foreach (var envelope in message.Envelopes)
         {
+            if (!currentMembers.TryGetValue(envelope.RecipientUserId, out var currentKeyVersion))
+            {
+                continue;
+            }
+
+            if (envelope.RecipientKeyVersion != currentKeyVersion)
+            {
+                continue;
+            }
             var dto = MapMessage(message, envelope);
 
             await _hub.Clients
@@ -726,6 +790,12 @@ public class EncryptedMessagesController : ControllerBase
 
             if (envelope.RecipientUserId == userId)
                 senderResult = dto;
+        }
+
+
+        if (senderResult is null)
+        {
+            return Conflict("The sender does not have a valid envelope for this message.");
         }
 
         return Ok(senderResult);
@@ -738,6 +808,18 @@ public class EncryptedMessagesController : ControllerBase
         CancellationToken cancellationToken)
     {
         Guid userId = GetUserId();
+
+        bool isCurrentMember = await _db.ChatUsers.AnyAsync(
+            membership =>
+                membership.ChatId == chatId &&
+                membership.UserId == userId,
+            cancellationToken
+        );
+
+        if (!isCurrentMember)
+        {
+            return Forbid();
+        }
 
         var message = await _db.Messages
             .Include(m => m.Envelopes)
@@ -754,18 +836,17 @@ public class EncryptedMessagesController : ControllerBase
         message.IsDeleted = true;
         message.DeletedAt = DateTime.UtcNow;
 
-        // Wipe the actual ciphertext — no reason to keep it around once deleted,
-        // and it means there's nothing left to (attempt to) decrypt.
         message.PayloadNonce = string.Empty;
         message.PayloadCiphertext = string.Empty;
         message.PayloadMac = string.Empty;
         message.Signature = string.Empty;
 
-        var recipientIds = message.Envelopes.Select(m => m.RecipientUserId.ToString("D"));
+        
 
-        // The envelopes (wrapped keys) are also no longer needed — delete them
-        // too, so nobody's key material for this message lingers in the DB.
-        _db.MessageKeyEnvelopes.RemoveRange(message.Envelopes);
+        var recipientIds = await _db.ChatUsers
+            .Where(chatUser => chatUser.ChatId == chatId)
+            .Select(chatUser => chatUser.UserId.ToString("D"))
+            .ToListAsync(cancellationToken);
 
         await _db.SaveChangesAsync(cancellationToken);
 
@@ -774,53 +855,6 @@ public class EncryptedMessagesController : ControllerBase
             .SendAsync("MessageDeleted", new { chatId, messageId }, cancellationToken);
 
         return NoContent();
-    }
-
-    [HttpPut("{messageId:guid}/encrypted/reply")]
-    public async Task<ActionResult> ReplyToMessage(ReplyEncryptedMessageRequest request)
-    {
-        Guid userId = GetUserId();
-
-        // var isUserInChat = _db.ChatUsers
-        //     .Where(c => c.ChatId == request.chatId)
-        //     .AnyAsync(c => c.UserId == userId);
-
-        // if (!(bool)isUserInChat)
-        // {
-            
-        // }
-
-        var message = await _db.Messages
-            .Include(m => m.Envelopes)
-            .SingleOrDefaultAsync(
-                m => m.MessageId == request.messageId && m.ChatId == request.chatId,
-                request.token);
-        
-        if (message is null)
-        {
-            return NotFound("Message not found");
-        }
-
-        var replyMessage = await _db.Messages
-            .Include(m => m.Envelopes)
-            .SingleOrDefaultAsync(
-                m => m.MessageId == request.messageId && m.ChatId == request.chatId,
-                request.token);
-
-        if (replyMessage is null)
-        {
-            return NotFound("Reply message not found");
-        }
-
-        message.ReplyingTo = replyMessage.MessageId;
-
-        await _db.SaveChangesAsync(request.token);
-
-        await _hub.Clients
-            .Group(request.chatId.ToString()) // or however you're grouping chat members
-            .SendAsync("MessageEdited", new { request.chatId, request.messageId }, request.token);
-
-        return Ok("Message Edited");
     }
 
     private static EncryptedMessageDto MapMessage(

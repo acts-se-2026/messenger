@@ -17,7 +17,8 @@ public record SendEncryptedMessageRequest(
     string PayloadCiphertext,
     string PayloadMac,
     string Signature,
-    List<EncryptedEnvelopeRequest> Envelopes
+    List<EncryptedEnvelopeRequest> Envelopes,
+    Guid? ReplyingToMessageId
 );
 
 public record EncryptedEnvelopeDto(
