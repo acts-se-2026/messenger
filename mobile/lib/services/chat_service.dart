@@ -82,11 +82,12 @@ class ChatService {
     return [];
   }
 
-  Future<bool> addUserToChat(String chatId, String userId) async {
+  Future<bool> addUserToChat(String chatId, String userId,
+      {String historyShareMode = 'None'}) async {
     try {
       final response = await _http.post(
         '/api/chats/$chatId/users',
-        {'userId': userId},
+        {'userId': userId, 'historyShareMode': historyShareMode == 'None' ? 0 : historyShareMode == 'Last50' ? 1 : 2},
         await _authHeader(),
       );
       return response.statusCode == 201;
@@ -198,6 +199,47 @@ class ChatService {
         await _authHeader(),
       );
     return response.statusCode == 200 || response.statusCode == 201;
+    } catch (_) {}
+    return false;
+  }
+
+  /// PUT /api/chats/{chatId}/messages/{messageId}/encrypted
+  Future<bool> editEncryptedMessage(
+      String chatId, String messageId, Map<String, String> payload) async {
+    try {
+      final response = await _http.put(
+        '/api/chats/$chatId/messages/$messageId/encrypted',
+        payload,
+        await _authHeader(),
+      );
+      return response.statusCode == 200;
+    } catch (_) {}
+    return false;
+  }
+
+  /// DELETE /api/chats/{chatId}/messages/{messageId}/encrypted
+  Future<bool> deleteEncryptedMessage(
+      String chatId, String messageId) async {
+    try {
+      final response = await _http.delete(
+        '/api/chats/$chatId/messages/$messageId/encrypted',
+        headers: await _authHeader(),
+      );
+      return response.statusCode == 204;
+    } catch (_) {}
+    return false;
+  }
+
+  /// POST /api/chats/{chatId}/messages/history-envelopes
+  Future<bool> grantMessageHistory(String chatId, String recipientUserId,
+      List<Map<String, dynamic>> envelopes) async {
+    try {
+      final response = await _http.post(
+        '/api/chats/$chatId/messages/history-envelopes',
+        {'recipientUserId': recipientUserId, 'envelopes': envelopes},
+        await _authHeader(),
+      );
+      return response.statusCode == 204;
     } catch (_) {}
     return false;
   }

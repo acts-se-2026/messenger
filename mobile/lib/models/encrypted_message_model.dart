@@ -54,8 +54,11 @@ class EncryptedMessageModel {
   final String payloadCiphertext;
   final String payloadMac;
   final String signature;
-  final EncryptedEnvelopeModel envelope;
+  // null when isDeleted (server removes envelopes on delete)
+  final EncryptedEnvelopeModel? envelope;
   final DateTime createdAt;
+  final bool isDeleted;
+  final bool isEdited;
 
   const EncryptedMessageModel({
     required this.messageId,
@@ -71,6 +74,8 @@ class EncryptedMessageModel {
     required this.signature,
     required this.envelope,
     required this.createdAt,
+    this.isDeleted = false,
+    this.isEdited = false,
   });
 
   factory EncryptedMessageModel.fromJson(Map<String, dynamic> j) =>
@@ -82,13 +87,17 @@ class EncryptedMessageModel {
         seq: (j['seq'] as num).toInt(),
         protocolVersion: (j['protocolVersion'] as num).toInt(),
         membershipVersion: (j['membershipVersion'] as num).toInt(),
-        payloadNonce: j['payloadNonce'] as String,
-        payloadCiphertext: j['payloadCiphertext'] as String,
-        payloadMac: j['payloadMac'] as String,
-        signature: j['signature'] as String,
-        envelope: EncryptedEnvelopeModel.fromJson(
-            j['envelope'] as Map<String, dynamic>),
+        payloadNonce: (j['payloadNonce'] as String?) ?? '',
+        payloadCiphertext: (j['payloadCiphertext'] as String?) ?? '',
+        payloadMac: (j['payloadMac'] as String?) ?? '',
+        signature: (j['signature'] as String?) ?? '',
+        envelope: j['envelope'] != null
+            ? EncryptedEnvelopeModel.fromJson(
+                j['envelope'] as Map<String, dynamic>)
+            : null,
         createdAt: DateTime.parse(j['createdAt'] as String).toLocal(),
+        isDeleted: j['isDeleted'] as bool? ?? false,
+        isEdited: j['isEdited'] as bool? ?? false,
       );
 
   MessageModel toMessageModel() => MessageModel(

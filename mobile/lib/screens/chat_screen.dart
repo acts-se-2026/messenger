@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import '../crypto/crypto_profile.dart';
 import '../crypto/e2ee_service.dart';
@@ -34,10 +33,14 @@ class _ChatScreenState extends State<ChatScreen> {
   final Map<String, String> _knownNames = {};
   bool _isDeleting = false;
   final Map<String, String> _decryptedContent = {};
+  // Original EncryptedMessageModel per messageId — needed to extract AES key for edits.
+  final Map<String, EncryptedMessageModel> _encryptedModels = {};
+  // messageIds marked deleted locally (optimistic UI before SignalR confirms)
+  final Set<String> _localDeletes = {};
+  // messageIds the server has confirmed as edited
+  final Set<String> _editedMessages = {};
 
-  // Persisted local-only overrides (keyed per user+chat in SharedPreferences).
-  final Map<String, String> _localEdits = {};   // messageId → edited text
-  final Set<String> _localDeletes = {};          // messageIds hidden locally
+  static const _deletedSentinel = '__deleted__';
 
   // Reply / edit overlay state
   MessageModel? _replyingTo;
@@ -46,6 +49,8 @@ class _ChatScreenState extends State<ChatScreen> {
 
   StreamSubscription<MessageModel>? _msgSub;
   StreamSubscription<EncryptedMessageModel>? _encryptedMsgSub;
+  StreamSubscription<EncryptedMessageModel>? _encryptedMsgEditedSub;
+  StreamSubscription<EncryptedMessageDeletedEvent>? _encryptedMsgDeletedSub;
   StreamSubscription<UserAddedEvent>? _userAddedSub;
   StreamSubscription<UserRemovedEvent>? _userRemovedSub;
   StreamSubscription<String>? _chatDeletedSub;
@@ -170,18 +175,28 @@ class _ChatScreenState extends State<ChatScreen> {
       EncryptedMessageModel msg) async {
     if (_messages.any((m) => m.messageId == msg.messageId)) return;
     if (_localDeletes.contains(msg.messageId)) return;
+
+    _encryptedModels[msg.messageId] = msg;
+
+    if (msg.isDeleted) {
+      setState(() {
+        _messages.add(msg.toMessageModel());
+        _decryptedContent[msg.messageId] = _deletedSentinel;
+      });
+      _scrollToBottom();
+      return;
+    }
+
     final content = await _decryptEncryptedMessage(msg);
     if (!mounted) return;
 
-    // Command message — apply silently, never show as a bubble.
-    if (content.startsWith(_cmdPrefix)) {
-      setState(() => _applyCommandContent(content));
-      return;
-    }
+    // Old legacy command message or undecryptable — hide.
+    if (content.startsWith(_cmdPrefix) || content == '🔒 Encrypted') return;
 
     setState(() {
       _messages.add(msg.toMessageModel());
       _decryptedContent[msg.messageId] = content;
+      if (msg.isEdited) _editedMessages.add(msg.messageId);
     });
     _scrollToBottom();
   }
@@ -202,6 +217,27 @@ class _ChatScreenState extends State<ChatScreen> {
         SignalRService.instance.onEncryptedMessage.listen((em) {
       if (em.chatId != widget.chat.id || !mounted) return;
       _handleIncomingEncryptedMessage(em);
+    });
+
+    _encryptedMsgEditedSub =
+        SignalRService.instance.onEncryptedMessageEdited.listen((em) async {
+      if (em.chatId != widget.chat.id || !mounted) return;
+      final content = await _decryptEncryptedMessage(em);
+      if (!mounted || content == '🔒 Encrypted') return;
+      setState(() {
+        _decryptedContent[em.messageId] = content;
+        _encryptedModels[em.messageId] = em;
+        _editedMessages.add(em.messageId);
+      });
+    });
+
+    _encryptedMsgDeletedSub =
+        SignalRService.instance.onEncryptedMessageDeleted.listen((event) {
+      if (event.chatId != widget.chat.id || !mounted) return;
+      setState(() {
+        _decryptedContent[event.messageId] = _deletedSentinel;
+        _localDeletes.add(event.messageId);
+      });
     });
 
     _userAddedSub = SignalRService.instance.onUserAdded.listen((event) {
@@ -238,6 +274,8 @@ class _ChatScreenState extends State<ChatScreen> {
   void dispose() {
     _msgSub?.cancel();
     _encryptedMsgSub?.cancel();
+    _encryptedMsgEditedSub?.cancel();
+    _encryptedMsgDeletedSub?.cancel();
     _userAddedSub?.cancel();
     _userRemovedSub?.cancel();
     _chatDeletedSub?.cancel();
@@ -246,34 +284,6 @@ class _ChatScreenState extends State<ChatScreen> {
     super.dispose();
   }
 
-  String get _editKey =>
-      'local_edits_${widget.myUserId}_${widget.chat.id}';
-  String get _deleteKey =>
-      'local_deletes_${widget.myUserId}_${widget.chat.id}';
-
-  Future<void> _loadLocalOverrides() async {
-    final prefs = await SharedPreferences.getInstance();
-    final editsJson = prefs.getString(_editKey);
-    final deletesJson = prefs.getString(_deleteKey);
-    if (editsJson != null) {
-      _localEdits.addAll(
-          Map<String, String>.from(jsonDecode(editsJson) as Map));
-    }
-    if (deletesJson != null) {
-      _localDeletes.addAll(
-          (jsonDecode(deletesJson) as List).cast<String>());
-    }
-  }
-
-  Future<void> _saveLocalEdits() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_editKey, jsonEncode(_localEdits));
-  }
-
-  Future<void> _saveLocalDeletes() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_deleteKey, jsonEncode(_localDeletes.toList()));
-  }
 
   void _showInfoDialog({required String title, required String message}) {
     if (!mounted) return;
@@ -296,46 +306,13 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  // ─── Command messages ─────────────────────────────────────────────────────────
-  // Edit/delete are propagated to other users by sending a special encrypted
-  // message whose plaintext starts with \x1b (ESC). These messages are never
-  // shown as chat bubbles; they silently update the recipient's local state.
-
+  // ─── Legacy command-message detection ────────────────────────────────────────
+  // Edit/delete now use real API endpoints. Old \x1b messages in history are
+  // silently hidden so they don't appear as garbled bubbles.
   static const _cmdPrefix = '\x1b';
-
-  void _applyCommandContent(String content) {
-    try {
-      if (!content.startsWith(_cmdPrefix)) return;
-      final json = jsonDecode(content.substring(1)) as Map<String, dynamic>;
-      final op = json['op'] as String?;
-      final id = json['id'] as String?;
-      if (op == null || id == null) return;
-      if (op == 'del') {
-        _localDeletes.add(id);
-        _messages.removeWhere((m) => m.messageId == id);
-        _decryptedContent.remove(id);
-        _localEdits.remove(id);
-      } else if (op == 'edit') {
-        final text = json['text'] as String?;
-        if (text != null) _localEdits[id] = text;
-      }
-    } catch (_) {}
-  }
-
-  Future<void> _sendCommandEncrypted(String op, String targetId,
-      [String? text]) async {
-    try {
-      final payload = <String, dynamic>{'op': op, 'id': targetId};
-      if (text != null) payload['text'] = text;
-      final cmd = jsonEncode(payload);
-      await _sendEncrypted('$_cmdPrefix$cmd');
-      // No plaintext fallback — commands must stay private.
-    } catch (_) {}
-  }
 
   Future<void> _loadMessages() async {
     _rebuildNameCache();
-    await _loadLocalOverrides();
     KeyService.instance
         .getCryptoProfiles(widget.chat.chatters.map((u) => u.id).toList())
         .ignore();
@@ -350,26 +327,34 @@ class _ChatScreenState extends State<ChatScreen> {
 
       if (!mounted) return;
 
-      final decrypted = <String, String>{};
+      final decryptedContent = <String, String>{};
+      final encModels = <String, EncryptedMessageModel>{};
+      final editedIds = <String>{};
+
+      final visibleEncMsgs = <EncryptedMessageModel>[];
+
       for (final em in encMsgs) {
-        decrypted[em.messageId] = await _decryptEncryptedMessage(em);
+        encModels[em.messageId] = em;
+        if (em.isDeleted) {
+          // Show a placeholder bubble — don't attempt to decrypt.
+          decryptedContent[em.messageId] = _deletedSentinel;
+          visibleEncMsgs.add(em);
+          continue;
+        }
+        final text = await _decryptEncryptedMessage(em);
+        // Old command messages (pre-API) — hide silently.
+        if (text.startsWith(_cmdPrefix)) continue;
+        // Messages we can't decrypt — hide them entirely.
+        if (text == '🔒 Encrypted') continue;
+        decryptedContent[em.messageId] = text;
+        if (em.isEdited) editedIds.add(em.messageId);
+        visibleEncMsgs.add(em);
       }
 
       if (!mounted) return;
 
-      // Separate command messages (invisible) from regular messages.
-      final regularEncMsgs = <EncryptedMessageModel>[];
-      for (final em in encMsgs) {
-        final text = decrypted[em.messageId] ?? '';
-        if (text.startsWith(_cmdPrefix)) {
-          _applyCommandContent(text); // updates _localDeletes / _localEdits
-        } else {
-          regularEncMsgs.add(em);
-        }
-      }
-
       final encAsPlain = {
-        for (final em in regularEncMsgs) em.messageId: em.toMessageModel()
+        for (final em in visibleEncMsgs) em.messageId: em.toMessageModel()
       };
 
       final merged = <MessageModel>[
@@ -386,13 +371,11 @@ class _ChatScreenState extends State<ChatScreen> {
 
       unique.sort((a, b) => a.seq.compareTo(b.seq));
 
-      // Apply persistent local deletes so hidden messages stay hidden.
-      final visible =
-          unique.where((m) => !_localDeletes.contains(m.messageId)).toList();
-
       setState(() {
-        _messages = visible;
-        _decryptedContent.addAll(decrypted);
+        _messages = unique;
+        _decryptedContent.addAll(decryptedContent);
+        _encryptedModels.addAll(encModels);
+        _editedMessages.addAll(editedIds);
         _loading = false;
       });
       _scrollToBottom();
@@ -436,22 +419,32 @@ class _ChatScreenState extends State<ChatScreen> {
   // ─── Reply / Edit / Delete actions ───────────────────────────────────────────
 
   String _displayTextFor(MessageModel msg) {
-    if (_localEdits.containsKey(msg.messageId)) return _localEdits[msg.messageId]!;
-    return _decryptedContent[msg.messageId] ??
-        (msg.content.isEmpty ? '🔒 Encrypted' : msg.content);
+    final content = _decryptedContent[msg.messageId];
+    if (content == _deletedSentinel) return '🗑 This message was deleted';
+    return content ?? (msg.content.isEmpty ? '' : msg.content);
   }
 
+  bool _isDeletedMsg(MessageModel msg) =>
+      _decryptedContent[msg.messageId] == _deletedSentinel ||
+      _localDeletes.contains(msg.messageId);
+
   void _startReply(MessageModel msg) {
+    var preview = _displayTextFor(msg);
+    // If the message being replied to is itself a reply, quote only its main
+    // body — not the nested "> Name: snippet" prefix it already carries.
+    if (preview.startsWith('> ') && preview.contains('\n\n')) {
+      preview = preview.substring(preview.indexOf('\n\n') + 2);
+    }
     setState(() {
       _replyingTo = msg;
-      _replyPreviewText = _displayTextFor(msg);
+      _replyPreviewText = preview;
       _editingMessage = null;
     });
   }
 
   void _startEdit(MessageModel msg) {
+    if (_isDeletedMsg(msg)) return;
     final current = _displayTextFor(msg);
-    if (current == '🔒 Encrypted') return;
     setState(() {
       _editingMessage = msg;
       _replyingTo = null;
@@ -480,23 +473,33 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
         ],
       ),
-    ).then((confirmed) {
-      if (confirmed == true && mounted) {
-        final id = msg.messageId;
+    ).then((confirmed) async {
+      if (confirmed != true || !mounted) return;
+      final id = msg.messageId;
+      final prev = _decryptedContent[id];
+      // Optimistic UI: mark as deleted immediately.
+      setState(() {
+        _decryptedContent[id] = _deletedSentinel;
+        _localDeletes.add(id);
+      });
+      final ok =
+          await ChatService.instance.deleteEncryptedMessage(widget.chat.id, id);
+      if (!ok && mounted) {
+        // Revert on failure.
         setState(() {
-          _messages.removeWhere((m) => m.messageId == id);
-          _decryptedContent.remove(id);
-          _localDeletes.add(id);
+          if (prev != null) { _decryptedContent[id] = prev; }
+          else { _decryptedContent.remove(id); }
+          _localDeletes.remove(id);
         });
-        _saveLocalDeletes();
-        _sendCommandEncrypted('del', id).ignore();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not delete message.')));
       }
     });
   }
 
   void _showMessageOptions(MessageModel msg) {
     final isMe = msg.senderId == widget.myUserId;
-    final canEdit = _displayTextFor(msg) != '🔒 Encrypted';
+    final canEdit = isMe && !_isDeletedMsg(msg);
     showModalBottomSheet(
       context: context,
       shape: const RoundedRectangleBorder(
@@ -523,7 +526,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 _startReply(msg);
               },
             ),
-            if (isMe && canEdit)
+            if (canEdit)
               ListTile(
                 leading: const Icon(Icons.edit_rounded),
                 title: const Text('Edit'),
@@ -532,7 +535,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   _startEdit(msg);
                 },
               ),
-            if (isMe)
+            if (isMe && !_isDeletedMsg(msg))
               ListTile(
                 leading: Icon(Icons.delete_rounded,
                     color: Theme.of(context).colorScheme.error),
@@ -557,19 +560,16 @@ class _ChatScreenState extends State<ChatScreen> {
     final text = _msgController.text.trim();
     if (text.isEmpty || _sending) return;
 
-    // Apply local edit — persisted locally and broadcast to other chat members.
+    // Edit via server API — re-encrypt with the original AES key.
     if (_editingMessage != null) {
       final editing = _editingMessage!;
       setState(() {
-        _localEdits[editing.messageId] = text;
-        _decryptedContent[editing.messageId] = text;
         _editingMessage = null;
         _replyingTo = null;
         _replyPreviewText = null;
       });
       _msgController.clear();
-      _saveLocalEdits();
-      _sendCommandEncrypted('edit', editing.messageId, text).ignore();
+      _editViaApi(editing, text);
       return;
     }
 
@@ -603,6 +603,67 @@ class _ChatScreenState extends State<ChatScreen> {
       }
     } finally {
       if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _editViaApi(MessageModel editing, String newText) async {
+    final origModel = _encryptedModels[editing.messageId];
+    if (origModel == null || origModel.envelope == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Cannot edit: reload the chat and try again.')));
+      }
+      return;
+    }
+    // Optimistic UI — show new text immediately.
+    final prevContent = _decryptedContent[editing.messageId];
+    setState(() => _decryptedContent[editing.messageId] = newText);
+
+    try {
+      final identity = KeyService.instance.localIdentity ??
+          await KeyService.instance.loadIdentity();
+      if (identity == null) throw StateError('No identity');
+
+      final keyBytes = await E2eeService.instance.extractMessageKey(
+        message: origModel,
+        ownIdentity: identity,
+      );
+      final payload = await E2eeService.instance.encryptPayload(
+        messageId: editing.messageId,
+        chatId: widget.chat.id,
+        senderId: widget.myUserId,
+        plaintext: newText,
+        senderIdentity: identity,
+        messageKeyBytes: keyBytes,
+      );
+      final ok = await ChatService.instance.editEncryptedMessage(
+          widget.chat.id, editing.messageId, payload);
+      if (ok && mounted) {
+        setState(() => _editedMessages.add(editing.messageId));
+      } else if (mounted) {
+        // Revert on failure.
+        setState(() {
+          if (prevContent != null) {
+            _decryptedContent[editing.messageId] = prevContent;
+          } else {
+            _decryptedContent.remove(editing.messageId);
+          }
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Edit failed. Please try again.')));
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          if (prevContent != null) {
+            _decryptedContent[editing.messageId] = prevContent;
+          } else {
+            _decryptedContent.remove(editing.messageId);
+          }
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Edit failed. Please try again.')));
+      }
     }
   }
 
@@ -754,18 +815,26 @@ class _ChatScreenState extends State<ChatScreen> {
                           }
 
                           final msg = item as MessageModel;
-                          final isMe = msg.senderId == widget.myUserId;
                           final displayContent = _displayTextFor(msg);
+                          // Hide messages with empty content (shouldn't appear).
+                          if (displayContent.isEmpty) {
+                            return const SizedBox.shrink();
+                          }
+                          final isMe = msg.senderId == widget.myUserId;
+                          final isDeleted = _isDeletedMsg(msg);
+                          final isEdited = _editedMessages.contains(msg.messageId);
 
                           return _MessageBubble(
                             message: msg,
                             isMe: isMe,
+                            isDeleted: isDeleted,
+                            isEdited: isEdited,
                             senderName: widget.chat.isGroupChat && !isMe
                                 ? _knownNames[msg.senderId]
                                 : null,
                             displayContent: displayContent,
-                            onOptions: () => _showMessageOptions(msg),
-                            onDoubleTap: () => _startReply(msg),
+                            onOptions: isDeleted ? null : () => _showMessageOptions(msg),
+                            onDoubleTap: isDeleted ? null : () => _startReply(msg),
                           );
                         },
                       ),
@@ -976,6 +1045,8 @@ class _EditBar extends StatelessWidget {
 class _MessageBubble extends StatelessWidget {
   final MessageModel message;
   final bool isMe;
+  final bool isDeleted;
+  final bool isEdited;
   final String? senderName;
   final String displayContent;
   final VoidCallback? onOptions;
@@ -985,6 +1056,8 @@ class _MessageBubble extends StatelessWidget {
     required this.message,
     required this.isMe,
     required this.displayContent,
+    this.isDeleted = false,
+    this.isEdited = false,
     this.senderName,
     this.onOptions,
     this.onDoubleTap,
@@ -1033,6 +1106,43 @@ class _MessageBubble extends StatelessWidget {
       bottomLeft: Radius.circular(isMe ? 18 : 4),
       bottomRight: Radius.circular(isMe ? 4 : 18),
     );
+
+    // Deleted message: render a simple muted placeholder.
+    if (isDeleted) {
+      return Align(
+        alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
+        child: Container(
+          constraints: BoxConstraints(
+            maxWidth: MediaQuery.of(context).size.width * 0.75,
+          ),
+          margin: const EdgeInsets.symmetric(vertical: 3, horizontal: 6),
+          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 14),
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainerHighest.withValues(alpha: 0.6),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: scheme.outline.withValues(alpha: 0.3),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.do_not_disturb_alt_rounded,
+                  size: 14, color: scheme.onSurfaceVariant),
+              const SizedBox(width: 6),
+              Text(
+                displayContent,
+                style: TextStyle(
+                  color: scheme.onSurfaceVariant,
+                  fontSize: 14,
+                  fontStyle: FontStyle.italic,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
 
     final bubbleContent = Column(
       crossAxisAlignment:
@@ -1085,12 +1195,26 @@ class _MessageBubble extends StatelessWidget {
           style: TextStyle(color: textColor, fontSize: 16),
         ),
         const SizedBox(height: 3),
-        Text(
-          _formatTime(message.createdAt),
-          style: TextStyle(
-            color: textColor.withValues(alpha: 0.6),
-            fontSize: 11,
-          ),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (isEdited)
+              Text(
+                'Edited · ',
+                style: TextStyle(
+                  color: textColor.withValues(alpha: 0.5),
+                  fontSize: 11,
+                  fontStyle: FontStyle.italic,
+                ),
+              ),
+            Text(
+              _formatTime(message.createdAt),
+              style: TextStyle(
+                color: textColor.withValues(alpha: 0.6),
+                fontSize: 11,
+              ),
+            ),
+          ],
         ),
       ],
     );

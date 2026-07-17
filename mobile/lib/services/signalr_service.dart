@@ -18,6 +18,13 @@ class UserRemovedEvent {
   const UserRemovedEvent({required this.chatId, required this.userId});
 }
 
+class EncryptedMessageDeletedEvent {
+  final String chatId;
+  final String messageId;
+  const EncryptedMessageDeletedEvent(
+      {required this.chatId, required this.messageId});
+}
+
 class SignalRService {
   static final SignalRService instance = SignalRService._();
   SignalRService._();
@@ -36,6 +43,10 @@ class SignalRService {
   final _chatDeletedController = StreamController<String>.broadcast();
   final _encryptedMsgController =
       StreamController<EncryptedMessageModel>.broadcast();
+  final _encryptedMsgEditedController =
+      StreamController<EncryptedMessageModel>.broadcast();
+  final _encryptedMsgDeletedController =
+      StreamController<EncryptedMessageDeletedEvent>.broadcast();
 
   Stream<MessageModel> get onMessage => _messageController.stream;
   Stream<ChatModel> get onChatCreated => _chatCreatedController.stream;
@@ -44,6 +55,10 @@ class SignalRService {
   Stream<String> get onChatDeleted => _chatDeletedController.stream;
   Stream<EncryptedMessageModel> get onEncryptedMessage =>
       _encryptedMsgController.stream;
+  Stream<EncryptedMessageModel> get onEncryptedMessageEdited =>
+      _encryptedMsgEditedController.stream;
+  Stream<EncryptedMessageDeletedEvent> get onEncryptedMessageDeleted =>
+      _encryptedMsgDeletedController.stream;
 
   static const _sep = '\x1e';
 
@@ -142,6 +157,15 @@ class SignalRService {
           _encryptedMsgController.add(
             EncryptedMessageModel.fromJson(args[0] as Map<String, dynamic>),
           );
+        } else if (target == 'encryptedmessageedited') {
+          _encryptedMsgEditedController.add(
+            EncryptedMessageModel.fromJson(args[0] as Map<String, dynamic>),
+          );
+        } else if (target == 'encryptedmessagedeleted' && args.length >= 2) {
+          _encryptedMsgDeletedController.add(EncryptedMessageDeletedEvent(
+            chatId: args[0] as String,
+            messageId: args[1] as String,
+          ));
         }
       case 3:
         final id = msg['invocationId'] as String?;
