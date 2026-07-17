@@ -1,6 +1,6 @@
 services:
   messenger:
-    image: ghcr.io/acts-se-2026/messenger:${APP_VERSION:-latest}
+    image: satya0407/messenger:${APP_VERSION:-latest}
     restart: always
     ports:
       - "7123:7123"
