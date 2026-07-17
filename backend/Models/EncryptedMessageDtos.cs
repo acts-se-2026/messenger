@@ -48,7 +48,9 @@ public record EncryptedMessageDto(
     EncryptedEnvelopeDto Envelope,
     DateTime CreatedAt,
     bool IsEdited,
-    DateTime? EditedAt
+    DateTime? EditedAt,
+    bool IsDeleted,
+    DateTime? DeletedAt
 );
 
 public record HistoryEnvelopeRequest(

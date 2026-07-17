@@ -47,4 +47,6 @@ public class Message
     public string? Content { get; set; }
     public bool IsEdited { get; set; } = false;
     public DateTime? EditedAt { get; set; }
+    public bool IsDeleted { get; set; } = false;
+    public DateTime? DeletedAt { get; set; }
 }
