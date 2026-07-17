@@ -199,22 +199,17 @@ public class ChatsController : ControllerBase
 
         await _db.SaveChangesAsync();
 
-        var user = await _db.Users.FirstOrDefaultAsync(user => user.Id == userId, CancellationToken.None);
+        var addedUser = await _db.Users.FirstOrDefaultAsync(u => u.Id == request.UserId, CancellationToken.None);
 
-        if (user is null)
-        {
+        if (addedUser is null)
             return NotFound("User not found.");
-        }
+
 
         var recipientIds = chat.ChatUsers
             .Select(chatUser => chatUser.UserId)
             .ToList();
 
-        await _notifier.UserAddedAsync(
-            recipientIds,
-            id,
-            user.ToDto()
-        );
+        await _notifier.UserAddedAsync(recipientIds, id, addedUser.ToDto());
 
         return Created($"/api/chats/{id}/users/{request.UserId}", null);
     }
