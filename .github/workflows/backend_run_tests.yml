@@ -2,7 +2,7 @@ name: backend tests
 
 on:
   workflow_run:
-    workflows: [backend compilation]
+    workflows: ["backend compilation"]
     types:
       - completed
 
