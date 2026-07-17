@@ -30,4 +30,7 @@ public interface IChatRealtimeNotifier
         IEnumerable<Guid> recipientIds,
         Guid chatId
     );
+
+    public Task MessageEditedAsync(IEnumerable<Guid> recipientIds, Guid chatId, Guid messageId);
+    public Task MessageDeletedAsync(IEnumerable<Guid> recipientIds, Guid chatId, Guid messageId);
 }
