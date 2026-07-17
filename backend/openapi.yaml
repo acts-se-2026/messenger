@@ -3,7 +3,7 @@ openapi: 3.0.1
 info:
   title: Untitled Unmastered Messenger
   description: Still doesn't have a name
-  version: '1.2.0'
+  version: '1.3.0'
 
 servers:
   - url: http://localhost:8080
@@ -222,6 +222,116 @@ paths:
         '404':
           description: Chat not found
 
+  /api/attachments/upload-url:
+    post:
+      tags:
+        - Attachments
+      summary: Request a presigned URL to upload a new attachment
+      description: >-
+        Registers attachment metadata and returns a presigned S3 URL. The
+        client must PUT the raw file bytes directly to that URL, then call
+        the confirm endpoint.
+      operationId: initiateAttachmentUpload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InitiateUploadRequest'
+      responses:
+        '200':
+          description: Upload URL generated successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InitiateUploadResponse'
+        '400':
+          description: Invalid file name, content type, or size exceeds the limit
+        '401':
+          description: Missing, invalid, or expired authentication token
+
+  /api/attachments/{id}/confirm:
+    post:
+      tags:
+        - Attachments
+      summary: Confirm that an attachment upload succeeded
+      description: >-
+        Call after the client's PUT to the presigned URL completes. The
+        server verifies the object actually exists in S3 before marking it
+        uploaded.
+      operationId: confirmAttachmentUpload
+      parameters:
+        - $ref: '#/components/parameters/AttachmentId'
+      responses:
+        '204':
+          description: Upload confirmed successfully
+        '400':
+          description: File was not found in storage; the upload may have failed
+        '401':
+          description: Missing, invalid, or expired authentication token
+        '404':
+          description: Attachment not found
+
+  /api/attachments/{id}/link/{messageId}:
+    post:
+      tags:
+        - Attachments
+      summary: Link a confirmed attachment to a message
+      operationId: linkAttachmentToMessage
+      parameters:
+        - $ref: '#/components/parameters/AttachmentId'
+        - name: messageId
+          in: path
+          required: true
+          description: Message identifier
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Attachment linked to the message successfully
+        '400':
+          description: Attachment upload has not been confirmed yet
+        '401':
+          description: Missing, invalid, or expired authentication token
+        '404':
+          description: Attachment not found
+
+  /api/attachments/{id}:
+    get:
+      tags:
+        - Attachments
+      summary: Get attachment metadata and a download URL
+      operationId: getAttachment
+      parameters:
+        - $ref: '#/components/parameters/AttachmentId'
+      responses:
+        '200':
+          description: Attachment retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttachmentResponse'
+        '401':
+          description: Missing, invalid, or expired authentication token
+        '404':
+          description: Attachment not found or not yet uploaded
+
+    delete:
+      tags:
+        - Attachments
+      summary: Delete an attachment
+      operationId: deleteAttachment
+      parameters:
+        - $ref: '#/components/parameters/AttachmentId'
+      responses:
+        '204':
+          description: Attachment deleted successfully
+        '401':
+          description: Missing, invalid, or expired authentication token
+        '404':
+          description: Attachment not found
+
 components:
   securitySchemes:
     BearerAuth:
@@ -244,6 +354,15 @@ components:
       in: path
       required: true
       description: User identifier
+      schema:
+        type: string
+        format: uuid
+
+    AttachmentId:
+      name: id
+      in: path
+      required: true
+      description: Attachment identifier
       schema:
         type: string
         format: uuid
@@ -394,6 +513,71 @@ components:
         content:
           type: string
           minLength: 1
+        createdAt:
+          type: string
+          format: date-time
+      additionalProperties: false
+
+    InitiateUploadRequest:
+      type: object
+      required:
+        - fileName
+        - contentType
+        - sizeBytes
+      properties:
+        fileName:
+          type: string
+          minLength: 1
+        contentType:
+          type: string
+          minLength: 1
+        sizeBytes:
+          type: integer
+          format: int64
+          minimum: 1
+      additionalProperties: false
+
+    InitiateUploadResponse:
+      type: object
+      required:
+        - attachmentId
+        - uploadUrl
+        - expiresAt
+      properties:
+        attachmentId:
+          type: string
+          format: uuid
+        uploadUrl:
+          type: string
+          format: uri
+        expiresAt:
+          type: string
+          format: date-time
+      additionalProperties: false
+
+    AttachmentResponse:
+      type: object
+      required:
+        - id
+        - fileName
+        - contentType
+        - sizeBytes
+        - downloadUrl
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        fileName:
+          type: string
+        contentType:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+        downloadUrl:
+          type: string
+          format: uri
         createdAt:
           type: string
           format: date-time
