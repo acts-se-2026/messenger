@@ -57,8 +57,8 @@ jobs:
                 key: ${{ secrets.SSH_KEY }}
                 script: |
                     cd messenger
-                    sudo docker pull ${{ secrets.DOCKER_USERNAME }}/messenger:${{ github.event.release.tag_name }}
-                    sudo docker tag ${{ secrets.DOCKER_USERNAME }}/messenger:${{ github.event.release.tag_name }} messenger-messenger:latest
+                    sed -i '/^APP_VERSION=/d' .env
+                    echo "APP_VERSION=${{ github.event.release.tag_name }}" >> .env
                     sudo docker compose down
                     sudo docker compose up -d
                     sudo docker compose ps
