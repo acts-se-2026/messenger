@@ -670,6 +670,110 @@ public class EncryptedMessagesController : ControllerBase
         }
     }
 
+    [HttpPut("{messageId:guid}/encrypted")]
+    public async Task<ActionResult<EncryptedMessageDto>> EditEncrypted(
+        Guid chatId,
+        Guid messageId,
+        EditEncryptedMessageRequest request,
+        CancellationToken cancellationToken)
+    {
+        Guid userId = GetUserId();
+
+        if (!TryDecodeExact(request.PayloadNonce, 12, out _) ||
+            !TryDecodeExact(request.PayloadMac, 16, out _) ||
+            !TryDecodeExact(request.Signature, 64, out _))
+        {
+            return BadRequest("Invalid payload nonce, MAC, or signature.");
+        }
+
+        if (!TryDecode(request.PayloadCiphertext, out byte[] payloadBytes) ||
+            payloadBytes.Length is < 1 or > MaximumPayloadBytes)
+        {
+            return BadRequest("Invalid encrypted payload size.");
+        }
+
+        var message = await _db.Messages
+            .Include(m => m.Envelopes)
+            .SingleOrDefaultAsync(
+                m => m.MessageId == messageId && m.ChatId == chatId,
+                cancellationToken);
+
+        if (message is null)
+            return NotFound();
+
+        // Only the original sender can edit — this is the important auth check
+        if (message.SenderId != userId)
+            return Forbid();
+
+        message.PayloadNonce = request.PayloadNonce;
+        message.PayloadCiphertext = request.PayloadCiphertext;
+        message.PayloadMac = request.PayloadMac;
+        message.Signature = request.Signature;
+        message.IsEdited = true;
+        message.EditedAt = DateTime.UtcNow;
+
+        await _db.SaveChangesAsync(cancellationToken);
+
+        EncryptedMessageDto? senderResult = null;
+
+        foreach (var envelope in message.Envelopes)
+        {
+            var dto = MapMessage(message, envelope);
+
+            await _hub.Clients
+                .User(envelope.RecipientUserId.ToString("D"))
+                .SendAsync("EncryptedMessageEdited", dto, cancellationToken);
+
+            if (envelope.RecipientUserId == userId)
+                senderResult = dto;
+        }
+
+        return Ok(senderResult);
+    }
+
+    [HttpDelete("{messageId:guid}/encrypted")]
+    public async Task<ActionResult> DeleteEncrypted(
+        Guid chatId,
+        Guid messageId,
+        CancellationToken cancellationToken)
+    {
+        Guid userId = GetUserId();
+
+        var message = await _db.Messages
+            .Include(m => m.Envelopes)
+            .SingleOrDefaultAsync(
+                m => m.MessageId == messageId && m.ChatId == chatId,
+                cancellationToken);
+
+        if (message is null)
+            return NotFound();
+
+        if (message.SenderId != userId)
+            return Forbid();
+
+        message.IsDeleted = true;
+        message.DeletedAt = DateTime.UtcNow;
+
+        // Wipe the actual ciphertext — no reason to keep it around once deleted,
+        // and it means there's nothing left to (attempt to) decrypt.
+        message.PayloadNonce = string.Empty;
+        message.PayloadCiphertext = string.Empty;
+        message.PayloadMac = string.Empty;
+        message.Signature = string.Empty;
+
+        // The envelopes (wrapped keys) are also no longer needed — delete them
+        // too, so nobody's key material for this message lingers in the DB.
+        _db.MessageKeyEnvelopes.RemoveRange(message.Envelopes);
+
+        await _db.SaveChangesAsync(cancellationToken);
+
+        await _hub.Clients
+            .Group(chatId.ToString()) // or however you're grouping chat members
+            .SendAsync("MessageDeleted", new { chatId, messageId }, cancellationToken);
+
+        return NoContent();
+    }
+
     private static EncryptedMessageDto MapMessage(
         Message message,
         MessageKeyEnvelope envelope)
@@ -684,7 +788,7 @@ public class EncryptedMessagesController : ControllerBase
             message.MembershipVersion,
             message.PayloadNonce,
             message.PayloadCiphertext,
-            message.PayloadMac,
+            message.PayloadMac, 
             message.Signature,
             new EncryptedEnvelopeDto(
                 envelope.RecipientUserId,
@@ -698,7 +802,11 @@ public class EncryptedMessagesController : ControllerBase
                 envelope.WrappedKeyMac,
                 envelope.EnvelopeSignature
             ),
-            message.CreatedAt
+            message.CreatedAt,
+            message.IsEdited,
+            message.EditedAt,
+            message.IsDeleted,
+            message.DeletedAt
         );
     }
 
