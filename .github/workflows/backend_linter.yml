@@ -1,10 +1,6 @@
 name: backend linter
 
 on:
-  workflow_run:
-    workflows: ["backend compilation"]
-    types:
-      - completed
   pull_request:
     paths:
       - '**.cs'

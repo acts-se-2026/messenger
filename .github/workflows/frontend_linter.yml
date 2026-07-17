@@ -5,9 +5,6 @@ on:
     workflows: ["frontend compilation"]
     types:
       - completed
-  pull_request:
-    paths:
-      - '**.dart'
 
 jobs:
   linter:
