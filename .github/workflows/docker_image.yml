@@ -57,7 +57,7 @@ jobs:
                 key: ${{ secrets.SSH_KEY }}
                 script: |
                     cd messenger
+                    sudo docker pull ${{ secrets.DOCKER_USERNAME }}/messenger:${{ github.event.release.tag_name }}
                     sudo docker compose down
-                    sudo docker compose pull
                     sudo docker compose up -d
                     sudo docker compose ps
