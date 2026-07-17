@@ -45,4 +45,6 @@ public class Message
 
     public List<MessageKeyEnvelope> Envelopes { get; set; } = [];
     public string? Content { get; set; }
+    public bool IsEdited { get; set; } = false;
+    public DateTime? EditedAt { get; set; }
 }

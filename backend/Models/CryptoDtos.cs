@@ -29,3 +29,10 @@ public record ChatCryptoSnapshotDto(
     long MembershipVersion,
     List<CryptoProfileDto> Members
 );
+
+public record EditEncryptedMessageRequest(
+    string PayloadNonce,
+    string PayloadCiphertext,
+    string PayloadMac,
+    string Signature
+);

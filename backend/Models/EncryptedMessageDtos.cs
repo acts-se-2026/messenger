@@ -46,7 +46,9 @@ public record EncryptedMessageDto(
     string PayloadMac,
     string Signature,
     EncryptedEnvelopeDto Envelope,
-    DateTime CreatedAt
+    DateTime CreatedAt,
+    bool IsEdited,
+    DateTime? EditedAt
 );
 
 public record HistoryEnvelopeRequest(
