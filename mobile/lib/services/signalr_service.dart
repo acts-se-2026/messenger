@@ -161,11 +161,23 @@ class SignalRService {
           _encryptedMsgEditedController.add(
             EncryptedMessageModel.fromJson(args[0] as Map<String, dynamic>),
           );
-        } else if (target == 'encryptedmessagedeleted' && args.length >= 2) {
-          _encryptedMsgDeletedController.add(EncryptedMessageDeletedEvent(
-            chatId: args[0] as String,
-            messageId: args[1] as String,
-          ));
+        } else if (target == 'encryptedmessagedeleted') {
+          try {
+            if (args[0] is Map<String, dynamic>) {
+              // Any object with chatId + messageId (full EncryptedMessage or lighter tombstone).
+              final data = args[0] as Map<String, dynamic>;
+              _encryptedMsgDeletedController.add(EncryptedMessageDeletedEvent(
+                chatId: data['chatId'] as String,
+                messageId: data['messageId'] as String,
+              ));
+            } else if (args.length >= 2) {
+              // Two-arg [chatId, messageId] format.
+              _encryptedMsgDeletedController.add(EncryptedMessageDeletedEvent(
+                chatId: args[0] as String,
+                messageId: args[1] as String,
+              ));
+            }
+          } catch (_) {}
         }
       case 3:
         final id = msg['invocationId'] as String?;

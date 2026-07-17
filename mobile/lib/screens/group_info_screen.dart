@@ -229,62 +229,79 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
     });
     if (widget.chat.isGroupChat) GroupPrefs.markAsGroup(widget.chat.id);
 
-    // Grant history access in the background if the adder chose to share.
+    // Await history grant so envelopes exist before the new member opens the chat.
     if (historyShareMode != 'None') {
-      _grantHistory(addedUser, historyShareMode).ignore();
+      setState(() => _loading = true);
+      try {
+        await _grantHistory(addedUser, historyShareMode);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Chat history shared.')));
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Failed to share history: $e')));
+        }
+      } finally {
+        if (mounted) setState(() => _loading = false);
+      }
     }
   }
 
   Future<void> _grantHistory(UserInfo recipient, String historyShareMode) async {
-    try {
-      final recipientProfile =
-          await KeyService.instance.getCryptoProfile(recipient.id);
-      if (recipientProfile == null) return;
+    final recipientProfile =
+        await KeyService.instance.getCryptoProfile(recipient.id);
+    if (recipientProfile == null) {
+      throw Exception('Recipient has no crypto profile yet');
+    }
 
-      final identity = KeyService.instance.localIdentity ??
-          await KeyService.instance.loadIdentity();
-      if (identity == null) return;
+    final identity = KeyService.instance.localIdentity ??
+        await KeyService.instance.loadIdentity();
+    if (identity == null) throw Exception('Local identity unavailable');
 
-      final messages =
-          await ChatService.instance.getEncryptedMessages(widget.chat.id);
+    final messages =
+        await ChatService.instance.getEncryptedMessages(widget.chat.id);
 
-      // For Last50 only wrap the most-recent 50; AllAvailable wraps everything.
-      final toShare = historyShareMode == 'Last50' && messages.length > 50
-          ? messages.sublist(messages.length - 50)
-          : messages;
+    // For Last50 only wrap the most-recent 50; AllAvailable wraps everything.
+    final toShare = historyShareMode == 'Last50' && messages.length > 50
+        ? messages.sublist(messages.length - 50)
+        : messages;
 
-      const batchSize = 50;
-      for (int i = 0; i < toShare.length; i += batchSize) {
-        final batch = toShare.sublist(i, min(i + batchSize, toShare.length));
-        final envelopes = <Map<String, dynamic>>[];
+    const batchSize = 50;
+    for (int i = 0; i < toShare.length; i += batchSize) {
+      final batch = toShare.sublist(i, min(i + batchSize, toShare.length));
+      final envelopes = <Map<String, dynamic>>[];
 
-        for (final em in batch) {
-          if (em.isDeleted || em.envelope == null) continue;
-          try {
-            final keyBytes = await E2eeService.instance.extractMessageKey(
-              message: em,
-              ownIdentity: identity,
-            );
-            final env = await E2eeService.instance.createHistoryEnvelope(
-              messageId: em.messageId,
-              recipientUserId: recipient.id,
-              recipientProfile: recipientProfile,
-              senderIdentity: identity,
-              senderKeyVersion: KeyService.keyVersion,
-              recipientKeyVersion: recipientProfile.keyVersion,
-              messageKeyBytes: keyBytes,
-            );
-            envelopes.add(env);
-          } catch (_) {
-            // Skip messages we can't re-wrap (e.g. key mismatch).
-          }
+      for (final em in batch) {
+        if (em.isDeleted || em.envelope == null) continue;
+        try {
+          final keyBytes = await E2eeService.instance.extractMessageKey(
+            message: em,
+            ownIdentity: identity,
+          );
+          final env = await E2eeService.instance.createHistoryEnvelope(
+            messageId: em.messageId,
+            recipientUserId: recipient.id,
+            recipientProfile: recipientProfile,
+            senderIdentity: identity,
+            senderKeyVersion: KeyService.keyVersion,
+            recipientKeyVersion: recipientProfile.keyVersion,
+            messageKeyBytes: keyBytes,
+          );
+          envelopes.add(env);
+        } catch (_) {
+          // Skip messages we can't re-wrap (key mismatch, etc.).
         }
-
-        if (envelopes.isEmpty) continue;
-        await ChatService.instance.grantMessageHistory(
-            widget.chat.id, recipient.id, envelopes);
       }
-    } catch (_) {}
+
+      if (envelopes.isEmpty) continue;
+      final status = await ChatService.instance
+          .grantMessageHistory(widget.chat.id, recipient.id, envelopes);
+      if (status < 200 || status >= 300) {
+        throw Exception('HTTP $status from history-envelopes endpoint');
+      }
+    }
   }
 
   @override

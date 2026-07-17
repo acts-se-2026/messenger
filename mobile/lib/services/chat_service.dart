@@ -87,7 +87,7 @@ class ChatService {
     try {
       final response = await _http.post(
         '/api/chats/$chatId/users',
-        {'userId': userId, 'historyShareMode': historyShareMode == 'None' ? 0 : historyShareMode == 'Last50' ? 1 : 2},
+        {'userId': userId, 'historyShareMode': historyShareMode},
         await _authHeader(),
       );
       return response.statusCode == 201;
@@ -218,20 +218,22 @@ class ChatService {
   }
 
   /// DELETE /api/chats/{chatId}/messages/{messageId}/encrypted
-  Future<bool> deleteEncryptedMessage(
+  /// Returns the HTTP status code so callers can surface failures clearly.
+  Future<int> deleteEncryptedMessage(
       String chatId, String messageId) async {
     try {
       final response = await _http.delete(
         '/api/chats/$chatId/messages/$messageId/encrypted',
         headers: await _authHeader(),
       );
-      return response.statusCode == 204;
+      return response.statusCode;
     } catch (_) {}
-    return false;
+    return 0;
   }
 
   /// POST /api/chats/{chatId}/messages/history-envelopes
-  Future<bool> grantMessageHistory(String chatId, String recipientUserId,
+  /// Returns the HTTP status code (0 on network error).
+  Future<int> grantMessageHistory(String chatId, String recipientUserId,
       List<Map<String, dynamic>> envelopes) async {
     try {
       final response = await _http.post(
@@ -239,9 +241,9 @@ class ChatService {
         {'recipientUserId': recipientUserId, 'envelopes': envelopes},
         await _authHeader(),
       );
-      return response.statusCode == 204;
+      return response.statusCode;
     } catch (_) {}
-    return false;
+    return 0;
   }
 
   /// GET /api/chats/{chatId}/messages/encrypted?after={after}

@@ -482,8 +482,9 @@ class _ChatScreenState extends State<ChatScreen> {
         _decryptedContent[id] = _deletedSentinel;
         _localDeletes.add(id);
       });
-      final ok =
+      final status =
           await ChatService.instance.deleteEncryptedMessage(widget.chat.id, id);
+      final ok = status >= 200 && status < 300;
       if (!ok && mounted) {
         // Revert on failure.
         setState(() {
@@ -492,7 +493,7 @@ class _ChatScreenState extends State<ChatScreen> {
           _localDeletes.remove(id);
         });
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not delete message.')));
+          SnackBar(content: Text('Could not delete message (HTTP $status).')));
       }
     });
   }
