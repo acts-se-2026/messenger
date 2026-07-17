@@ -11,7 +11,7 @@ namespace Backend.Users;
 
 [ApiController]
 [Route("api/users")]
-[Authorize]
+// [Authorize]
 public class UserController : ControllerBase
 {
     private readonly AppDbContext _db;
