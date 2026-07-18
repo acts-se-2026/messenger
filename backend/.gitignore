@@ -9,4 +9,5 @@ obj/
 TestResults/
 *.trx
 .env
+data/postgres/
 .env

@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:math' show min;
 import 'package:flutter/material.dart';
+import '../crypto/e2ee_service.dart';
 import '../models/chat_model.dart';
 import '../services/chat_service.dart';
 import '../services/group_prefs.dart';
 import '../services/http_service.dart';
+import '../services/key_service.dart';
 import '../services/signalr_service.dart';
 
 class GroupInfoScreen extends StatefulWidget {
@@ -207,24 +210,97 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
   }
 
   Future<void> _showAddMemberDialog() async {
-    // Returns the UserInfo of the person successfully added.
-    final addedUser = await showDialog<UserInfo>(
+    // Returns (addedUser, historyShareMode) on success.
+    final result = await showDialog<(UserInfo, String)>(
       context: context,
       builder: (_) =>
           _AddMemberDialog(chat: widget.chat, myUserId: widget.myUserId),
     );
-    if (addedUser != null && mounted) {
-      // Update chatters immediately (don't rely on the UserAdded event
-      // because the backend sends the adder's info, not the added user's).
-      setState(() {
-        if (!widget.chat.chatters.any((u) => u.id == addedUser.id)) {
-          widget.chat.chatters.add(addedUser);
+    if (result == null || !mounted) return;
+    final (addedUser, historyShareMode) = result;
+
+    // Update chatters immediately (don't rely on the UserAdded event
+    // because the backend sends the adder's info, not the added user's).
+    setState(() {
+      if (!widget.chat.chatters.any((u) => u.id == addedUser.id)) {
+        widget.chat.chatters.add(addedUser);
+      }
+      if (widget.chat.chatters.length > 2) widget.chat.isGroupChat = true;
+    });
+    if (widget.chat.isGroupChat) GroupPrefs.markAsGroup(widget.chat.id);
+
+    // Await history grant so envelopes exist before the new member opens the chat.
+    if (historyShareMode != 'None') {
+      setState(() => _loading = true);
+      try {
+        await _grantHistory(addedUser, historyShareMode);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Chat history shared.')));
         }
-        if (widget.chat.chatters.length > 2) {
-          widget.chat.isGroupChat = true;
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Failed to share history: $e')));
         }
-      });
-      if (widget.chat.isGroupChat) GroupPrefs.markAsGroup(widget.chat.id);
+      } finally {
+        if (mounted) setState(() => _loading = false);
+      }
+    }
+  }
+
+  Future<void> _grantHistory(UserInfo recipient, String historyShareMode) async {
+    final recipientProfile =
+        await KeyService.instance.getCryptoProfile(recipient.id);
+    if (recipientProfile == null) {
+      throw Exception('Recipient has no crypto profile yet');
+    }
+
+    final identity = KeyService.instance.localIdentity ??
+        await KeyService.instance.loadIdentity();
+    if (identity == null) throw Exception('Local identity unavailable');
+
+    final messages =
+        await ChatService.instance.getEncryptedMessages(widget.chat.id);
+
+    // For Last50 only wrap the most-recent 50; AllAvailable wraps everything.
+    final toShare = historyShareMode == 'Last50' && messages.length > 50
+        ? messages.sublist(messages.length - 50)
+        : messages;
+
+    const batchSize = 50;
+    for (int i = 0; i < toShare.length; i += batchSize) {
+      final batch = toShare.sublist(i, min(i + batchSize, toShare.length));
+      final envelopes = <Map<String, dynamic>>[];
+
+      for (final em in batch) {
+        if (em.isDeleted || em.envelope == null) continue;
+        try {
+          final keyBytes = await E2eeService.instance.extractMessageKey(
+            message: em,
+            ownIdentity: identity,
+          );
+          final env = await E2eeService.instance.createHistoryEnvelope(
+            messageId: em.messageId,
+            recipientUserId: recipient.id,
+            recipientProfile: recipientProfile,
+            senderIdentity: identity,
+            senderKeyVersion: KeyService.keyVersion,
+            recipientKeyVersion: recipientProfile.keyVersion,
+            messageKeyBytes: keyBytes,
+          );
+          envelopes.add(env);
+        } catch (_) {
+          // Skip messages we can't re-wrap (key mismatch, etc.).
+        }
+      }
+
+      if (envelopes.isEmpty) continue;
+      final status = await ChatService.instance
+          .grantMessageHistory(widget.chat.id, recipient.id, envelopes);
+      if (status < 200 || status >= 300) {
+        throw Exception('HTTP $status from history-envelopes endpoint');
+      }
     }
   }
 
@@ -349,6 +425,7 @@ class _AddMemberDialogState extends State<_AddMemberDialog> {
   bool _loadingUsers = true;
   bool _adding = false;
   String? _error;
+  String _historyShareMode = 'None';
 
   @override
   void initState() {
@@ -394,13 +471,14 @@ class _AddMemberDialogState extends State<_AddMemberDialog> {
       _error = null;
     });
     try {
-      final ok =
-          await ChatService.instance.addUserToChat(widget.chat.id, user.id);
+      final ok = await ChatService.instance.addUserToChat(
+        widget.chat.id,
+        user.id,
+        historyShareMode: _historyShareMode,
+      );
       if (!mounted) return;
       if (ok) {
-        // Pass the added user back so the parent can update chatters
-        // immediately (the backend's UserAdded event sends wrong info).
-        Navigator.pop(context, user);
+        Navigator.pop(context, (user, _historyShareMode));
       } else {
         setState(() {
           _adding = false;
@@ -436,6 +514,24 @@ class _AddMemberDialogState extends State<_AddMemberDialog> {
                 border: OutlineInputBorder(),
               ),
               onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: _historyShareMode,
+              decoration: const InputDecoration(
+                labelText: 'Share chat history',
+                border: OutlineInputBorder(),
+                contentPadding:
+                    EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              ),
+              items: const [
+                DropdownMenuItem(value: 'None', child: Text('No history')),
+                DropdownMenuItem(
+                    value: 'Last50', child: Text('Last 50 messages')),
+                DropdownMenuItem(
+                    value: 'AllAvailable', child: Text('All messages')),
+              ],
+              onChanged: (v) => setState(() => _historyShareMode = v!),
             ),
             if (_error != null)
               Padding(

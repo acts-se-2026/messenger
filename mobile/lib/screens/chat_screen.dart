@@ -1,8 +1,14 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:uuid/uuid.dart';
+import '../crypto/crypto_profile.dart';
+import '../crypto/e2ee_service.dart';
 import '../models/chat_model.dart';
+import '../models/encrypted_message_model.dart';
 import '../services/chat_service.dart';
 import '../services/http_service.dart';
+import '../services/key_service.dart';
 import '../services/signalr_service.dart';
 import 'group_info_screen.dart';
 
@@ -24,15 +30,27 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _sending = false;
   String? _sendError;
 
-  // Persists sender names even after users are kicked/leave, so old
-  // message bubbles continue to show who sent them.
   final Map<String, String> _knownNames = {};
-
-  // True while we are the ones deleting this chat — suppresses the SignalR
-  // "chat deleted" info dialog so we don't get stuck waiting to tap OK.
   bool _isDeleting = false;
+  final Map<String, String> _decryptedContent = {};
+  // Original EncryptedMessageModel per messageId — needed to extract AES key for edits.
+  final Map<String, EncryptedMessageModel> _encryptedModels = {};
+  // messageIds marked deleted locally (optimistic UI before SignalR confirms)
+  final Set<String> _localDeletes = {};
+  // messageIds the server has confirmed as edited
+  final Set<String> _editedMessages = {};
+
+  static const _deletedSentinel = '__deleted__';
+
+  // Reply / edit overlay state
+  MessageModel? _replyingTo;
+  String? _replyPreviewText;
+  MessageModel? _editingMessage;
 
   StreamSubscription<MessageModel>? _msgSub;
+  StreamSubscription<EncryptedMessageModel>? _encryptedMsgSub;
+  StreamSubscription<EncryptedMessageModel>? _encryptedMsgEditedSub;
+  StreamSubscription<EncryptedMessageDeletedEvent>? _encryptedMsgDeletedSub;
   StreamSubscription<UserAddedEvent>? _userAddedSub;
   StreamSubscription<UserRemovedEvent>? _userRemovedSub;
   StreamSubscription<String>? _chatDeletedSub;
@@ -43,8 +61,6 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  // Fetches the latest chatters from the API and updates widget.chat in-place.
-  // Called when UserAdded fires — the event payload is unreliable (backend bug).
   Future<void> _refreshChatters() async {
     try {
       final chats = await ChatService.instance.getChats();
@@ -53,7 +69,7 @@ class _ChatScreenState extends State<ChatScreen> {
         (c) => c.id == widget.chat.id,
         orElse: () => widget.chat,
       );
-      if (identical(updated, widget.chat)) return; // chat not found
+      if (identical(updated, widget.chat)) return;
       setState(() {
         widget.chat.chatters
           ..clear()
@@ -64,20 +80,168 @@ class _ChatScreenState extends State<ChatScreen> {
     } catch (_) {}
   }
 
+  Future<String> _decryptEncryptedMessage(EncryptedMessageModel msg) async {
+    try {
+      final identity = KeyService.instance.localIdentity ??
+          await KeyService.instance.loadIdentity();
+      if (identity == null) {
+        debugPrint('[E2EE] no local identity for msg ${msg.messageId}');
+        return '🔒 Encrypted';
+      }
+
+      // For own messages, use local keys for signature verification so there's
+      // no failure when local keys differ from what the server currently has.
+      final CryptoProfile senderProfile;
+      if (msg.senderId == widget.myUserId) {
+        senderProfile = CryptoProfile(
+          userId: widget.myUserId,
+          keyVersion: KeyService.keyVersion,
+          encryptionPublicKey: base64Encode(identity.encryptionPublicKey),
+          signingPublicKey: base64Encode(identity.signingPublicKey),
+        );
+      } else {
+        final fetched = await KeyService.instance.getCryptoProfile(msg.senderId);
+        if (fetched == null) {
+          debugPrint('[E2EE] sender profile null for ${msg.senderId}');
+          return '🔒 Encrypted';
+        }
+        senderProfile = fetched;
+      }
+
+      return await E2eeService.instance.decryptMessage(
+        message: msg,
+        ownIdentity: identity,
+        senderProfile: senderProfile,
+      );
+    } catch (e) {
+      debugPrint('[E2EE] decrypt failed for ${msg.messageId}: $e');
+      return '🔒 Encrypted';
+    }
+  }
+
+  Future<bool> _sendEncrypted(String text) async {
+    try {
+      final identity = KeyService.instance.localIdentity ??
+          await KeyService.instance.loadIdentity();
+      if (identity == null) return false;
+
+      // Build a CryptoProfile from our LOCAL keys so the envelope we create for
+      // ourselves is decryptable with our local private key, regardless of what
+      // the server currently has registered as our public key.
+      final localProfile = CryptoProfile(
+        userId: widget.myUserId,
+        keyVersion: KeyService.keyVersion,
+        encryptionPublicKey: base64Encode(identity.encryptionPublicKey),
+        signingPublicKey: base64Encode(identity.signingPublicKey),
+      );
+
+      Future<bool> tryWithSnapshot(ChatCryptoSnapshot snap) async {
+        final messageId = const Uuid().v4();
+        // Replace the sender's server profile with the local one; add it if absent.
+        final members = snap.members
+            .map((m) => m.userId == widget.myUserId ? localProfile : m)
+            .toList();
+        if (!members.any((m) => m.userId == widget.myUserId)) {
+          members.add(localProfile);
+        }
+        final payload = await E2eeService.instance.encryptMessage(
+          messageId: messageId,
+          chatId: widget.chat.id,
+          senderId: widget.myUserId,
+          senderKeyVersion: KeyService.keyVersion,
+          membershipVersion: snap.membershipVersion,
+          plaintext: text,
+          senderIdentity: identity,
+          chatMembers: members,
+        );
+        return ChatService.instance
+            .sendEncryptedMessage(widget.chat.id, payload);
+      }
+
+      var snapshot =
+          await ChatService.instance.getChatCryptoSnapshot(widget.chat.id);
+      if (snapshot == null) return false;
+      if (await tryWithSnapshot(snapshot)) return true;
+      snapshot =
+          await ChatService.instance.getChatCryptoSnapshot(widget.chat.id);
+      if (snapshot == null) return false;
+      return tryWithSnapshot(snapshot);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _handleIncomingEncryptedMessage(
+      EncryptedMessageModel msg) async {
+    if (_messages.any((m) => m.messageId == msg.messageId)) return;
+    if (_localDeletes.contains(msg.messageId)) return;
+
+    _encryptedModels[msg.messageId] = msg;
+
+    if (msg.isDeleted) {
+      setState(() {
+        _messages.add(msg.toMessageModel());
+        _decryptedContent[msg.messageId] = _deletedSentinel;
+      });
+      _scrollToBottom();
+      return;
+    }
+
+    final content = await _decryptEncryptedMessage(msg);
+    if (!mounted) return;
+
+    // Old legacy command message or undecryptable — hide.
+    if (content.startsWith(_cmdPrefix) || content == '🔒 Encrypted') return;
+
+    setState(() {
+      _messages.add(msg.toMessageModel());
+      _decryptedContent[msg.messageId] = content;
+      if (msg.isEdited) _editedMessages.add(msg.messageId);
+    });
+    _scrollToBottom();
+  }
+
   @override
   void initState() {
     super.initState();
 
     _msgSub = SignalRService.instance.onMessage.listen((msg) {
-      if (msg.chatId == widget.chat.id && mounted) {
-        setState(() => _messages.add(msg));
-        _scrollToBottom();
-      }
+      if (msg.chatId != widget.chat.id || !mounted) return;
+      if (_messages.any((m) => m.messageId == msg.messageId)) return;
+      if (msg.content.isEmpty) return;
+      setState(() => _messages.add(msg));
+      _scrollToBottom();
+    });
+
+    _encryptedMsgSub =
+        SignalRService.instance.onEncryptedMessage.listen((em) {
+      if (em.chatId != widget.chat.id || !mounted) return;
+      _handleIncomingEncryptedMessage(em);
+    });
+
+    _encryptedMsgEditedSub =
+        SignalRService.instance.onEncryptedMessageEdited.listen((em) async {
+      if (em.chatId != widget.chat.id || !mounted) return;
+      final content = await _decryptEncryptedMessage(em);
+      if (!mounted || content == '🔒 Encrypted') return;
+      setState(() {
+        _decryptedContent[em.messageId] = content;
+        _encryptedModels[em.messageId] = em;
+        _editedMessages.add(em.messageId);
+      });
+    });
+
+    _encryptedMsgDeletedSub =
+        SignalRService.instance.onEncryptedMessageDeleted.listen((event) {
+      if (event.chatId != widget.chat.id || !mounted) return;
+      setState(() {
+        _decryptedContent[event.messageId] = _deletedSentinel;
+        _localDeletes.add(event.messageId);
+      });
     });
 
     _userAddedSub = SignalRService.instance.onUserAdded.listen((event) {
       if (event.chatId != widget.chat.id || !mounted) return;
-      // Backend sends the adder's info — ignore payload, fetch correct data.
       _refreshChatters();
     });
 
@@ -96,7 +260,6 @@ class _ChatScreenState extends State<ChatScreen> {
 
     _chatDeletedSub = SignalRService.instance.onChatDeleted.listen((chatId) {
       if (chatId != widget.chat.id || !mounted) return;
-      // If we initiated the delete, _deleteChat() already handles navigation.
       if (_isDeleting) return;
       _showInfoDialog(
         title: 'Conversation Deleted',
@@ -110,6 +273,9 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void dispose() {
     _msgSub?.cancel();
+    _encryptedMsgSub?.cancel();
+    _encryptedMsgEditedSub?.cancel();
+    _encryptedMsgDeletedSub?.cancel();
     _userAddedSub?.cancel();
     _userRemovedSub?.cancel();
     _chatDeletedSub?.cancel();
@@ -117,6 +283,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _scrollController.dispose();
     super.dispose();
   }
+
 
   void _showInfoDialog({required String title, required String message}) {
     if (!mounted) return;
@@ -129,8 +296,8 @@ class _ChatScreenState extends State<ChatScreen> {
         actions: [
           TextButton(
             onPressed: () {
-              Navigator.pop(context); // close dialog
-              Navigator.pop(context); // go back to home
+              Navigator.pop(context);
+              Navigator.pop(context);
             },
             child: const Text('OK'),
           ),
@@ -139,34 +306,297 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  // ─── Legacy command-message detection ────────────────────────────────────────
+  // Edit/delete now use real API endpoints. Old \x1b messages in history are
+  // silently hidden so they don't appear as garbled bubbles.
+  static const _cmdPrefix = '\x1b';
+
   Future<void> _loadMessages() async {
     _rebuildNameCache();
+    KeyService.instance
+        .getCryptoProfiles(widget.chat.chatters.map((u) => u.id).toList())
+        .ignore();
     try {
-      final msgs = await ChatService.instance.getMessages(widget.chat.id);
-      if (mounted) {
-        setState(() {
-          _messages = msgs;
-          _loading = false;
-        });
-        _scrollToBottom();
+      final results = await Future.wait([
+        ChatService.instance.getMessages(widget.chat.id),
+        ChatService.instance.getEncryptedMessages(widget.chat.id),
+      ]);
+
+      final plainMsgs = results[0] as List<MessageModel>;
+      final encMsgs = results[1] as List<EncryptedMessageModel>;
+
+      if (!mounted) return;
+
+      final decryptedContent = <String, String>{};
+      final encModels = <String, EncryptedMessageModel>{};
+      final editedIds = <String>{};
+
+      final visibleEncMsgs = <EncryptedMessageModel>[];
+
+      for (final em in encMsgs) {
+        encModels[em.messageId] = em;
+        if (em.isDeleted) {
+          // Show a placeholder bubble — don't attempt to decrypt.
+          decryptedContent[em.messageId] = _deletedSentinel;
+          visibleEncMsgs.add(em);
+          continue;
+        }
+        final text = await _decryptEncryptedMessage(em);
+        // Old command messages (pre-API) — hide silently.
+        if (text.startsWith(_cmdPrefix)) continue;
+        // Messages we can't decrypt — hide them entirely.
+        if (text == '🔒 Encrypted') continue;
+        decryptedContent[em.messageId] = text;
+        if (em.isEdited) editedIds.add(em.messageId);
+        visibleEncMsgs.add(em);
       }
+
+      if (!mounted) return;
+
+      final encAsPlain = {
+        for (final em in visibleEncMsgs) em.messageId: em.toMessageModel()
+      };
+
+      final merged = <MessageModel>[
+        ...plainMsgs.where(
+            (m) => m.content.isNotEmpty || !encAsPlain.containsKey(m.messageId)),
+        ...encAsPlain.values,
+      ];
+
+      final seen = <String>{};
+      final unique = <MessageModel>[];
+      for (final m in merged) {
+        if (seen.add(m.messageId)) unique.add(m);
+      }
+
+      unique.sort((a, b) => a.seq.compareTo(b.seq));
+
+      setState(() {
+        _messages = unique;
+        _decryptedContent.addAll(decryptedContent);
+        _encryptedModels.addAll(encModels);
+        _editedMessages.addAll(editedIds);
+        _loading = false;
+      });
+      _scrollToBottom();
     } catch (_) {
       if (mounted) setState(() => _loading = false);
     }
   }
 
+  // ─── Display item list with date separators ──────────────────────────────────
+
+  List<Object> _buildDisplayItems() {
+    final items = <Object>[];
+    DateTime? lastDay;
+    for (final msg in _messages) {
+      final day = DateTime(
+          msg.createdAt.year, msg.createdAt.month, msg.createdAt.day);
+      if (lastDay == null || day != lastDay) {
+        items.add(day);
+        lastDay = day;
+      }
+      items.add(msg);
+    }
+    return items;
+  }
+
+  String _formatDateLabel(DateTime day) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final yesterday = today.subtract(const Duration(days: 1));
+    if (day == today) return 'Today';
+    if (day == yesterday) return 'Yesterday';
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+    ];
+    final m = months[day.month - 1];
+    if (day.year == now.year) return '${day.day} $m';
+    return '${day.day} $m ${day.year}';
+  }
+
+  // ─── Reply / Edit / Delete actions ───────────────────────────────────────────
+
+  String _displayTextFor(MessageModel msg) {
+    final content = _decryptedContent[msg.messageId];
+    if (content == _deletedSentinel) return '🗑 This message was deleted';
+    return content ?? (msg.content.isEmpty ? '' : msg.content);
+  }
+
+  bool _isDeletedMsg(MessageModel msg) =>
+      _decryptedContent[msg.messageId] == _deletedSentinel ||
+      _localDeletes.contains(msg.messageId);
+
+  void _startReply(MessageModel msg) {
+    var preview = _displayTextFor(msg);
+    // If the message being replied to is itself a reply, quote only its main
+    // body — not the nested "> Name: snippet" prefix it already carries.
+    if (preview.startsWith('> ') && preview.contains('\n\n')) {
+      preview = preview.substring(preview.indexOf('\n\n') + 2);
+    }
+    setState(() {
+      _replyingTo = msg;
+      _replyPreviewText = preview;
+      _editingMessage = null;
+    });
+  }
+
+  void _startEdit(MessageModel msg) {
+    if (_isDeletedMsg(msg)) return;
+    final current = _displayTextFor(msg);
+    setState(() {
+      _editingMessage = msg;
+      _replyingTo = null;
+      _replyPreviewText = null;
+    });
+    _msgController.text = current;
+  }
+
+  void _confirmDelete(MessageModel msg) {
+    showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('Delete Message'),
+        content: const Text(
+            'Delete this message for everyone in this chat?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(context).colorScheme.error),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    ).then((confirmed) async {
+      if (confirmed != true || !mounted) return;
+      final id = msg.messageId;
+      final prev = _decryptedContent[id];
+      // Optimistic UI: mark as deleted immediately.
+      setState(() {
+        _decryptedContent[id] = _deletedSentinel;
+        _localDeletes.add(id);
+      });
+      final status =
+          await ChatService.instance.deleteEncryptedMessage(widget.chat.id, id);
+      final ok = status >= 200 && status < 300;
+      if (!ok && mounted) {
+        // Revert on failure.
+        setState(() {
+          if (prev != null) { _decryptedContent[id] = prev; }
+          else { _decryptedContent.remove(id); }
+          _localDeletes.remove(id);
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not delete message (HTTP $status).')));
+      }
+    });
+  }
+
+  void _showMessageOptions(MessageModel msg) {
+    final isMe = msg.senderId == widget.myUserId;
+    final canEdit = isMe && !_isDeletedMsg(msg);
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (_) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 8),
+            Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: Colors.grey[300],
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            const SizedBox(height: 8),
+            ListTile(
+              leading: const Icon(Icons.reply_rounded),
+              title: const Text('Reply'),
+              onTap: () {
+                Navigator.pop(context);
+                _startReply(msg);
+              },
+            ),
+            if (canEdit)
+              ListTile(
+                leading: const Icon(Icons.edit_rounded),
+                title: const Text('Edit'),
+                onTap: () {
+                  Navigator.pop(context);
+                  _startEdit(msg);
+                },
+              ),
+            if (isMe && !_isDeletedMsg(msg))
+              ListTile(
+                leading: Icon(Icons.delete_rounded,
+                    color: Theme.of(context).colorScheme.error),
+                title: Text('Delete',
+                    style: TextStyle(
+                        color: Theme.of(context).colorScheme.error)),
+                onTap: () {
+                  Navigator.pop(context);
+                  _confirmDelete(msg);
+                },
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ─── Send ─────────────────────────────────────────────────────────────────────
+
   Future<void> _send() async {
     final text = _msgController.text.trim();
     if (text.isEmpty || _sending) return;
 
+    // Edit via server API — re-encrypt with the original AES key.
+    if (_editingMessage != null) {
+      final editing = _editingMessage!;
+      setState(() {
+        _editingMessage = null;
+        _replyingTo = null;
+        _replyPreviewText = null;
+      });
+      _msgController.clear();
+      _editViaApi(editing, text);
+      return;
+    }
+
+    // Build text with optional reply quote prefix
+    String finalText = text;
+    if (_replyingTo != null && _replyPreviewText != null) {
+      final senderName = _knownNames[_replyingTo!.senderId] ?? 'Unknown';
+      final snippet = _replyPreviewText!.length > 60
+          ? '${_replyPreviewText!.substring(0, 60)}...'
+          : _replyPreviewText!;
+      finalText = '> $senderName: $snippet\n\n$text';
+    }
+
     setState(() {
       _sending = true;
       _sendError = null;
+      _replyingTo = null;
+      _replyPreviewText = null;
     });
     _msgController.clear();
 
     try {
-      await SignalRService.instance.sendMessage(widget.chat.id, text);
+      final encrypted = await _sendEncrypted(finalText);
+      if (!encrypted) {
+        await SignalRService.instance.sendMessage(widget.chat.id, finalText);
+      }
     } catch (_) {
       if (mounted) {
         _msgController.text = text;
@@ -176,6 +606,69 @@ class _ChatScreenState extends State<ChatScreen> {
       if (mounted) setState(() => _sending = false);
     }
   }
+
+  Future<void> _editViaApi(MessageModel editing, String newText) async {
+    final origModel = _encryptedModels[editing.messageId];
+    if (origModel == null || origModel.envelope == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Cannot edit: reload the chat and try again.')));
+      }
+      return;
+    }
+    // Optimistic UI — show new text immediately.
+    final prevContent = _decryptedContent[editing.messageId];
+    setState(() => _decryptedContent[editing.messageId] = newText);
+
+    try {
+      final identity = KeyService.instance.localIdentity ??
+          await KeyService.instance.loadIdentity();
+      if (identity == null) throw StateError('No identity');
+
+      final keyBytes = await E2eeService.instance.extractMessageKey(
+        message: origModel,
+        ownIdentity: identity,
+      );
+      final payload = await E2eeService.instance.encryptPayload(
+        messageId: editing.messageId,
+        chatId: widget.chat.id,
+        senderId: widget.myUserId,
+        plaintext: newText,
+        senderIdentity: identity,
+        messageKeyBytes: keyBytes,
+      );
+      final ok = await ChatService.instance.editEncryptedMessage(
+          widget.chat.id, editing.messageId, payload);
+      if (ok && mounted) {
+        setState(() => _editedMessages.add(editing.messageId));
+      } else if (mounted) {
+        // Revert on failure.
+        setState(() {
+          if (prevContent != null) {
+            _decryptedContent[editing.messageId] = prevContent;
+          } else {
+            _decryptedContent.remove(editing.messageId);
+          }
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Edit failed. Please try again.')));
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          if (prevContent != null) {
+            _decryptedContent[editing.messageId] = prevContent;
+          } else {
+            _decryptedContent.remove(editing.messageId);
+          }
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Edit failed. Please try again.')));
+      }
+    }
+  }
+
+  // ─── Delete chat ──────────────────────────────────────────────────────────────
 
   Future<void> _deleteChat() async {
     final ok = await showDialog<bool>(
@@ -205,8 +698,6 @@ class _ChatScreenState extends State<ChatScreen> {
       final success = await ChatService.instance.deleteChat(widget.chat.id);
       if (!mounted) return;
       if (success) {
-        // Pass 'deleted' back so HomeScreen can remove the chat immediately
-        // without waiting for the SignalR event.
         Navigator.pop(context, 'deleted');
       } else {
         _isDeleting = false;
@@ -236,8 +727,12 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
+  // ─── Build ────────────────────────────────────────────────────────────────────
+
   @override
   Widget build(BuildContext context) {
+    final displayItems = _buildDisplayItems();
+
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 0,
@@ -311,16 +806,36 @@ class _ChatScreenState extends State<ChatScreen> {
                         controller: _scrollController,
                         padding: const EdgeInsets.symmetric(
                             vertical: 12, horizontal: 8),
-                        itemCount: _messages.length,
+                        itemCount: displayItems.length,
                         itemBuilder: (_, i) {
-                          final msg = _messages[i];
+                          final item = displayItems[i];
+
+                          if (item is DateTime) {
+                            return _DateSeparator(
+                                label: _formatDateLabel(item));
+                          }
+
+                          final msg = item as MessageModel;
+                          final displayContent = _displayTextFor(msg);
+                          // Hide messages with empty content (shouldn't appear).
+                          if (displayContent.isEmpty) {
+                            return const SizedBox.shrink();
+                          }
                           final isMe = msg.senderId == widget.myUserId;
+                          final isDeleted = _isDeletedMsg(msg);
+                          final isEdited = _editedMessages.contains(msg.messageId);
+
                           return _MessageBubble(
                             message: msg,
                             isMe: isMe,
+                            isDeleted: isDeleted,
+                            isEdited: isEdited,
                             senderName: widget.chat.isGroupChat && !isMe
                                 ? _knownNames[msg.senderId]
                                 : null,
+                            displayContent: displayContent,
+                            onOptions: isDeleted ? null : () => _showMessageOptions(msg),
+                            onDoubleTap: isDeleted ? null : () => _startReply(msg),
                           );
                         },
                       ),
@@ -334,10 +849,191 @@ class _ChatScreenState extends State<ChatScreen> {
                 style: const TextStyle(color: Colors.red, fontSize: 12),
               ),
             ),
+          if (_replyingTo != null)
+            _ReplyBar(
+              senderName: _knownNames[_replyingTo!.senderId] ?? 'Unknown',
+              previewText: _replyPreviewText ?? '',
+              onCancel: () => setState(() {
+                _replyingTo = null;
+                _replyPreviewText = null;
+              }),
+            ),
+          if (_editingMessage != null)
+            _EditBar(
+              onCancel: () => setState(() {
+                _editingMessage = null;
+                _msgController.clear();
+              }),
+            ),
           _MessageInput(
             controller: _msgController,
             sending: _sending,
             onSend: _send,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ─── Date separator ───────────────────────────────────────────────────────────
+
+class _DateSeparator extends StatelessWidget {
+  final String label;
+
+  const _DateSeparator({required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Center(
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 14),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHighest.withValues(alpha: 0.85),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w500,
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ─── Reply bar ────────────────────────────────────────────────────────────────
+
+class _ReplyBar extends StatelessWidget {
+  final String senderName;
+  final String previewText;
+  final VoidCallback onCancel;
+
+  const _ReplyBar({
+    required this.senderName,
+    required this.previewText,
+    required this.onCancel,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 8, 4, 8),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        border: Border(
+            top: BorderSide(
+                color: scheme.outline.withValues(alpha: 0.25), width: 1)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 3,
+            height: 38,
+            decoration: BoxDecoration(
+              color: scheme.primary,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Replying to $senderName',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: scheme.primary,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  previewText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.close_rounded, size: 20),
+            onPressed: onCancel,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ─── Edit bar ─────────────────────────────────────────────────────────────────
+
+class _EditBar extends StatelessWidget {
+  final VoidCallback onCancel;
+
+  const _EditBar({required this.onCancel});
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 8, 4, 8),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        border: Border(
+            top: BorderSide(
+                color: scheme.outline.withValues(alpha: 0.25), width: 1)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 3,
+            height: 38,
+            decoration: BoxDecoration(
+              color: scheme.tertiary,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Edit message',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: scheme.tertiary,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Visible to everyone in this chat',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.close_rounded, size: 20),
+            onPressed: onCancel,
           ),
         ],
       ),
@@ -350,16 +1046,52 @@ class _ChatScreenState extends State<ChatScreen> {
 class _MessageBubble extends StatelessWidget {
   final MessageModel message;
   final bool isMe;
+  final bool isDeleted;
+  final bool isEdited;
   final String? senderName;
+  final String displayContent;
+  final VoidCallback? onOptions;
+  final VoidCallback? onDoubleTap;
 
   const _MessageBubble({
     required this.message,
     required this.isMe,
+    required this.displayContent,
+    this.isDeleted = false,
+    this.isEdited = false,
     this.senderName,
+    this.onOptions,
+    this.onDoubleTap,
   });
 
-  String _formatTime(DateTime t) {
-    return '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+  String _formatTime(DateTime t) =>
+      '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+
+  // Detect reply format: '> SenderName: snippet\n\nActual text'
+  bool get _isReply =>
+      displayContent.startsWith('> ') && displayContent.contains('\n\n');
+
+  // Full quote line: 'SenderName: snippet'
+  String get _quoteRaw {
+    final idx = displayContent.indexOf('\n\n');
+    return displayContent.substring(2, idx); // skip '> '
+  }
+
+  // 'SenderName' portion of the quote
+  String get _quoteSender {
+    final idx = _quoteRaw.indexOf(': ');
+    return idx == -1 ? '' : _quoteRaw.substring(0, idx);
+  }
+
+  // 'snippet' portion of the quote
+  String get _quoteBody {
+    final idx = _quoteRaw.indexOf(': ');
+    return idx == -1 ? _quoteRaw : _quoteRaw.substring(idx + 2);
+  }
+
+  String get _mainText {
+    final idx = displayContent.indexOf('\n\n');
+    return displayContent.substring(idx + 2);
   }
 
   @override
@@ -368,6 +1100,125 @@ class _MessageBubble extends StatelessWidget {
     final bubbleColor =
         isMe ? scheme.primary : scheme.surfaceContainerHighest;
     final textColor = isMe ? scheme.onPrimary : scheme.onSurface;
+
+    final borderRadius = BorderRadius.only(
+      topLeft: const Radius.circular(18),
+      topRight: const Radius.circular(18),
+      bottomLeft: Radius.circular(isMe ? 18 : 4),
+      bottomRight: Radius.circular(isMe ? 4 : 18),
+    );
+
+    // Deleted message: render a simple muted placeholder.
+    if (isDeleted) {
+      return Align(
+        alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
+        child: Container(
+          constraints: BoxConstraints(
+            maxWidth: MediaQuery.of(context).size.width * 0.75,
+          ),
+          margin: const EdgeInsets.symmetric(vertical: 3, horizontal: 6),
+          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 14),
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainerHighest.withValues(alpha: 0.6),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: scheme.outline.withValues(alpha: 0.3),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.do_not_disturb_alt_rounded,
+                  size: 14, color: scheme.onSurfaceVariant),
+              const SizedBox(width: 6),
+              Text(
+                displayContent,
+                style: TextStyle(
+                  color: scheme.onSurfaceVariant,
+                  fontSize: 14,
+                  fontStyle: FontStyle.italic,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final bubbleContent = Column(
+      crossAxisAlignment:
+          isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+      children: [
+        if (_isReply)
+          Container(
+            margin: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.fromLTRB(10, 7, 10, 7),
+            decoration: BoxDecoration(
+              color: isMe
+                  ? Colors.white.withValues(alpha: 0.22)
+                  : scheme.primary.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(10),
+              border: Border(
+                left: BorderSide(
+                  color: isMe ? Colors.white : scheme.primary,
+                  width: 3.5,
+                ),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_quoteSender.isNotEmpty)
+                  Text(
+                    _quoteSender,
+                    style: TextStyle(
+                      color: isMe ? Colors.white : scheme.primary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                if (_quoteSender.isNotEmpty) const SizedBox(height: 2),
+                Text(
+                  _quoteBody,
+                  style: TextStyle(
+                    color: textColor.withValues(alpha: 0.75),
+                    fontSize: 13,
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+        Text(
+          _isReply ? _mainText : displayContent,
+          style: TextStyle(color: textColor, fontSize: 16),
+        ),
+        const SizedBox(height: 3),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (isEdited)
+              Text(
+                'Edited · ',
+                style: TextStyle(
+                  color: textColor.withValues(alpha: 0.5),
+                  fontSize: 11,
+                  fontStyle: FontStyle.italic,
+                ),
+              ),
+            Text(
+              _formatTime(message.createdAt),
+              style: TextStyle(
+                color: textColor.withValues(alpha: 0.6),
+                fontSize: 11,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
 
     return Align(
       alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
@@ -393,34 +1244,20 @@ class _MessageBubble extends StatelessWidget {
               maxWidth: MediaQuery.of(context).size.width * 0.75,
             ),
             margin: const EdgeInsets.symmetric(vertical: 3, horizontal: 6),
-            padding:
-                const EdgeInsets.symmetric(vertical: 10, horizontal: 14),
-            decoration: BoxDecoration(
+            // Material provides the background so InkWell ripple is visible.
+            child: Material(
               color: bubbleColor,
-              borderRadius: BorderRadius.only(
-                topLeft: const Radius.circular(18),
-                topRight: const Radius.circular(18),
-                bottomLeft: Radius.circular(isMe ? 18 : 4),
-                bottomRight: Radius.circular(isMe ? 4 : 18),
+              borderRadius: borderRadius,
+              child: InkWell(
+                borderRadius: borderRadius,
+                onLongPress: onOptions,
+                onDoubleTap: onDoubleTap,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                      vertical: 10, horizontal: 14),
+                  child: bubbleContent,
+                ),
               ),
-            ),
-            child: Column(
-              crossAxisAlignment:
-                  isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-              children: [
-                Text(
-                  message.content,
-                  style: TextStyle(color: textColor, fontSize: 16),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  _formatTime(message.createdAt),
-                  style: TextStyle(
-                    color: textColor.withValues(alpha: 0.6),
-                    fontSize: 11,
-                  ),
-                ),
-              ],
             ),
           ),
         ],

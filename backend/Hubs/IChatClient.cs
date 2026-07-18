@@ -21,4 +21,8 @@ public interface IChatClient
     Task ChatDeleted(
         Guid chatId
     );
+
+    Task MessageEdited(Guid chatId, Guid messageId);
+
+    Task MessageDeleted(Guid chatId, Guid messageId);
 }

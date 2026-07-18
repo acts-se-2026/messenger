@@ -1,6 +1,9 @@
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../crypto/crypto_profile.dart';
+import '../crypto/identity_bundle.dart';
 import '../models/chat_model.dart';
+import '../models/encrypted_message_model.dart';
 import 'http_service.dart';
 
 class ChatService {
@@ -79,11 +82,12 @@ class ChatService {
     return [];
   }
 
-  Future<bool> addUserToChat(String chatId, String userId) async {
+  Future<bool> addUserToChat(String chatId, String userId,
+      {String historyShareMode = 'None'}) async {
     try {
       final response = await _http.post(
         '/api/chats/$chatId/users',
-        {'userId': userId},
+        {'userId': userId, 'historyShareMode': historyShareMode},
         await _authHeader(),
       );
       return response.statusCode == 201;
@@ -117,5 +121,149 @@ class ChatService {
       rethrow;
     } catch (_) {}
     return false;
+  }
+
+  /// POST /api/crypto/me — registers public keys.
+  /// Returns: true = 200 (registered fresh), null = 409 (profile already exists), false = error.
+  Future<bool?> registerCryptoProfile(
+      IdentityBundle identity, String encryptedBackupJson) async {
+    try {
+      final response = await _http.post(
+        '/api/crypto/me',
+        {
+          'keyVersion': 1,
+          'encryptionPublicKey': base64Encode(identity.encryptionPublicKey),
+          'signingPublicKey': base64Encode(identity.signingPublicKey),
+          'encryptedBackupJson': encryptedBackupJson,
+        },
+        await _authHeader(),
+      );
+      if (response.statusCode == 200) return true;
+      if (response.statusCode == 409) return null; // profile already exists
+    } catch (_) {}
+    return false;
+  }
+
+  /// GET /api/crypto/me
+  Future<CryptoProfile?> getOwnCryptoProfile() async {
+    try {
+      final response =
+          await _http.get('/api/crypto/me', null, await _authHeader());
+      if (response.statusCode == 200) {
+        return CryptoProfile.fromJson(
+            jsonDecode(response.body) as Map<String, dynamic>);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// GET /api/crypto/users/{userId}
+  Future<CryptoProfile?> getCryptoProfile(String userId) async {
+    try {
+      final response = await _http.get(
+        '/api/crypto/users/$userId',
+        null,
+        await _authHeader(),
+      );
+      if (response.statusCode == 200) {
+        return CryptoProfile.fromJson(
+            jsonDecode(response.body) as Map<String, dynamic>);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// GET /api/chats/{chatId}/crypto-snapshot
+  Future<ChatCryptoSnapshot?> getChatCryptoSnapshot(String chatId) async {
+    try {
+      final response = await _http.get(
+        '/api/chats/$chatId/crypto-snapshot',
+        null,
+        await _authHeader(),
+      );
+      if (response.statusCode == 200) {
+        return ChatCryptoSnapshot.fromJson(
+            jsonDecode(response.body) as Map<String, dynamic>);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// POST /api/chats/{chatId}/messages/encrypted
+  Future<bool> sendEncryptedMessage(
+      String chatId, Map<String, dynamic> payload) async {
+    try {
+      final response = await _http.post(
+        '/api/chats/$chatId/messages/encrypted',
+        payload,
+        await _authHeader(),
+      );
+    return response.statusCode == 200 || response.statusCode == 201;
+    } catch (_) {}
+    return false;
+  }
+
+  /// PUT /api/chats/{chatId}/messages/{messageId}/encrypted
+  Future<bool> editEncryptedMessage(
+      String chatId, String messageId, Map<String, String> payload) async {
+    try {
+      final response = await _http.put(
+        '/api/chats/$chatId/messages/$messageId/encrypted',
+        payload,
+        await _authHeader(),
+      );
+      return response.statusCode == 200;
+    } catch (_) {}
+    return false;
+  }
+
+  /// DELETE /api/chats/{chatId}/messages/{messageId}/encrypted
+  /// Returns the HTTP status code so callers can surface failures clearly.
+  Future<int> deleteEncryptedMessage(
+      String chatId, String messageId) async {
+    try {
+      final response = await _http.delete(
+        '/api/chats/$chatId/messages/$messageId/encrypted',
+        headers: await _authHeader(),
+      );
+      return response.statusCode;
+    } catch (_) {}
+    return 0;
+  }
+
+  /// POST /api/chats/{chatId}/messages/history-envelopes
+  /// Returns the HTTP status code (0 on network error).
+  Future<int> grantMessageHistory(String chatId, String recipientUserId,
+      List<Map<String, dynamic>> envelopes) async {
+    try {
+      final response = await _http.post(
+        '/api/chats/$chatId/messages/history-envelopes',
+        {'recipientUserId': recipientUserId, 'envelopes': envelopes},
+        await _authHeader(),
+      );
+      return response.statusCode;
+    } catch (_) {}
+    return 0;
+  }
+
+  /// GET /api/chats/{chatId}/messages/encrypted?after={after}
+  /// Default after=-1 so Seq > -1 returns ALL messages including seq=0.
+  Future<List<EncryptedMessageModel>> getEncryptedMessages(
+      String chatId, {int after = -1}) async {
+    try {
+      final response = await _http.get(
+        '/api/chats/$chatId/messages/encrypted?after=$after',
+        null,
+        await _authHeader(),
+      );
+      if (response.statusCode == 200) {
+        final list = jsonDecode(response.body) as List<dynamic>;
+        return list
+            .map((e) =>
+                EncryptedMessageModel.fromJson(e as Map<String, dynamic>))
+            .toList();
+      }
+    } catch (_) {}
+    return [];
   }
 }

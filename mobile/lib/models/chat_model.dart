@@ -30,7 +30,7 @@ class MessageModel {
         chatId: j['chatId'] as String,
         senderId: j['senderId'] as String,
         seq: (j['seq'] as num).toInt(),
-        content: j['content'] as String,
+        content: (j['content'] as String?) ?? '',
         createdAt: DateTime.parse(j['createdAt'] as String).toLocal(),
       );
 }

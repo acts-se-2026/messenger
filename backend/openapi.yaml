@@ -120,43 +120,6 @@ paths:
         '409':
           description: Chat already exists or contains duplicate users
 
-  /api/chats/{id}/messages:
-    get:
-      tags:
-        - Chats
-      summary: Get messages from a chat
-      description: >-
-        Returns messages from the requested chat. When the after parameter is
-        supplied, only messages with a sequence number greater than that value
-        are returned.
-      operationId: getChatMessages
-      parameters:
-        - $ref: '#/components/parameters/ChatId'
-        - name: after
-          in: query
-          required: false
-          description: Return only messages whose seq value is greater than this value
-          schema:
-            type: integer
-            format: int64
-            minimum: 0
-          example: 4810
-      responses:
-        '200':
-          description: Messages retrieved successfully
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/Message'
-        '401':
-          description: Missing, invalid, or expired authentication token
-        '403':
-          description: The authenticated user is not a member of this chat
-        '404':
-          description: Chat not found
-
   /api/chats/{id}/users:
     post:
       tags:
@@ -183,7 +146,7 @@ paths:
         '404':
           description: Chat or user not found
         '409':
-          description: User is already a member of the chat
+          description: User is already a member of the chat, or has no crypto profile set up
 
   /api/chats/{id}/users/{userId}:
     delete:
@@ -221,6 +184,315 @@ paths:
           description: The authenticated user cannot delete this chat
         '404':
           description: Chat not found
+
+  /api/chats/{id}/crypto-snapshot:
+    get:
+      tags:
+        - Crypto
+      summary: Get the current public keys of every member of a chat
+      description: >-
+        Clients must fetch this before encrypting a message, and re-fetch
+        whenever membershipVersion changes (e.g. after a UserAdded /
+        UserRemoved notification).
+      operationId: getChatCryptoSnapshot
+      parameters:
+        - $ref: '#/components/parameters/ChatId'
+      responses:
+        '200':
+          description: Snapshot retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatCryptoSnapshot'
+        '401':
+          description: Missing, invalid, or expired authentication token
+        '403':
+          description: The authenticated user is not a member of this chat
+        '404':
+          description: Chat not found
+        '409':
+          description: One or more chat members have no crypto profile
+
+  /api/chats/{id}/messages/encrypted:
+    get:
+      tags:
+        - Messages
+      summary: Get encrypted messages from a chat
+      description: >-
+        Returns messages addressed to the authenticated user (i.e. only
+        messages they have an envelope for). When after is supplied, only
+        messages with a seq greater than that value are returned.
+      operationId: getEncryptedMessages
+      parameters:
+        - $ref: '#/components/parameters/ChatId'
+        - name: after
+          in: query
+          required: false
+          description: Return only messages whose seq value is greater than this value
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+          example: 4810
+        - name: before
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 100
+      responses:
+        '200':
+          description: Messages retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/EncryptedMessage'
+        '401':
+          description: Missing, invalid, or expired authentication token
+        '403':
+          description: The authenticated user is not a member of this chat
+        '409':
+          description: The authenticated user has no crypto profile
+
+    post:
+      tags:
+        - Messages
+      summary: Send an encrypted message
+      description: >-
+        The request must include exactly one envelope per current chat
+        member, including the sender.
+      operationId: sendEncryptedMessage
+      parameters:
+        - $ref: '#/components/parameters/ChatId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendEncryptedMessageRequest'
+      responses:
+        '200':
+          description: Message sent successfully; returns the sender's own copy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EncryptedMessage'
+        '400':
+          description: Invalid payload, envelope, or recipient set
+        '401':
+          description: Missing, invalid, or expired authentication token
+        '403':
+          description: The authenticated user is not a member of this chat
+        '404':
+          description: Chat not found
+        '409':
+          description: >-
+            Membership or a key version changed since the snapshot was
+            fetched, a duplicate messageId, or a missing crypto profile
+
+  /api/chats/{id}/messages/{messageId}/encrypted:
+    put:
+      tags:
+        - Messages
+      summary: Edit a previously sent encrypted message
+      description: >-
+        Only the original sender may edit a message. The wrapped keys
+        (envelopes) from the original send are reused; only the ciphertext
+        fields are replaced.
+      operationId: editEncryptedMessage
+      parameters:
+        - $ref: '#/components/parameters/ChatId'
+        - $ref: '#/components/parameters/MessageId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EditEncryptedMessageRequest'
+      responses:
+        '200':
+          description: Message edited successfully; returns the sender's own copy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EncryptedMessage'
+        '400':
+          description: Invalid payload
+        '401':
+          description: Missing, invalid, or expired authentication token
+        '403':
+          description: Only the original sender may edit this message
+        '404':
+          description: Chat or message not found
+
+    delete:
+      tags:
+        - Messages
+      summary: Delete a previously sent encrypted message
+      description: >-
+        Only the original sender may delete a message. The message row is
+        kept (so seq gaps don't appear), but its ciphertext and envelopes
+        are removed; clients should render a "message deleted" placeholder
+        based on isDeleted rather than attempting to decrypt.
+      operationId: deleteEncryptedMessage
+      parameters:
+        - $ref: '#/components/parameters/ChatId'
+        - $ref: '#/components/parameters/MessageId'
+      responses:
+        '204':
+          description: Message deleted successfully
+        '401':
+          description: Missing, invalid, or expired authentication token
+        '403':
+          description: Only the original sender may delete this message
+        '404':
+          description: Chat or message not found
+
+  /api/chats/{id}/messages/history-envelopes:
+    post:
+      tags:
+        - Messages
+      summary: Grant an existing member's history access to a newly joined member
+      description: >-
+        Called by an existing chat member to re-wrap message keys for a
+        recipient who was approved to receive history (HistorySharedFromSeq)
+        when they joined.
+      operationId: grantMessageHistory
+      parameters:
+        - $ref: '#/components/parameters/ChatId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GrantHistoryRequest'
+      responses:
+        '204':
+          description: History envelopes granted successfully
+        '400':
+          description: Invalid batch, envelope, or messages outside the permitted range
+        '401':
+          description: Missing, invalid, or expired authentication token
+        '403':
+          description: The authenticated user is not a member of this chat
+        '409':
+          description: Missing cryptographic profile for the grantor or recipient
+
+  /api/crypto/me:
+    post:
+      tags:
+        - Crypto
+      summary: Register the authenticated user's crypto profile
+      description: >-
+        Called once per account, right after registration/first login,
+        before any chat can be created or joined. Public keys only — private
+        keys never leave the device.
+      operationId: registerCryptoProfile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterCryptoProfileRequest'
+      responses:
+        '200':
+          description: Crypto profile registered successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CryptoProfile'
+        '400':
+          description: Invalid key version, key length, or backup size
+        '401':
+          description: Missing, invalid, or expired authentication token
+        '409':
+          description: A crypto profile already exists for this account
+
+    get:
+      tags:
+        - Crypto
+      summary: Get the authenticated user's own crypto profile
+      operationId: getMyCryptoProfile
+      responses:
+        '200':
+          description: Crypto profile retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CryptoProfile'
+        '401':
+          description: Missing, invalid, or expired authentication token
+        '404':
+          description: No crypto profile exists for this account
+
+  /api/crypto/me/backup:
+    get:
+      tags:
+        - Crypto
+      summary: Get the authenticated user's encrypted key backup
+      operationId: getMyCryptoBackup
+      responses:
+        '200':
+          description: Backup retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CryptoProfileWithBackup'
+        '401':
+          description: Missing, invalid, or expired authentication token
+        '404':
+          description: No crypto profile exists for this account
+
+    put:
+      tags:
+        - Crypto
+      summary: Update the authenticated user's encrypted key backup
+      operationId: updateMyCryptoBackup
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateCryptoBackupRequest'
+      responses:
+        '204':
+          description: Backup updated successfully
+        '400':
+          description: Backup is too large
+        '401':
+          description: Missing, invalid, or expired authentication token
+        '404':
+          description: No crypto profile exists for this account
+
+  /api/crypto/users/{userId}:
+    get:
+      tags:
+        - Crypto
+      summary: Get another user's public crypto profile
+      operationId: getUserCryptoProfile
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: Crypto profile retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CryptoProfile'
+        '401':
+          description: Missing, invalid, or expired authentication token
+        '404':
+          description: No crypto profile exists for this user
 
   /api/attachments/upload-url:
     post:
@@ -358,6 +630,11 @@ components:
         type: string
         format: uuid
 
+    MessageId:
+      name: messageId
+      in: path
+      required: true
+      description: Message identifier
     AttachmentId:
       name: id
       in: path
@@ -433,9 +710,9 @@ components:
     CreateChatRequest:
       type: object
       required:
-        - usernames
+        - userIds
       properties:
-        usernames:
+        userIds:
           type: array
           minItems: 1
           uniqueItems: true
@@ -447,12 +724,25 @@ components:
     AddChatUserRequest:
       type: object
       required:
-        - usernames
+        - userId
+        - historyShareMode
       properties:
-        usernames:
+        userId:
           type: string
           format: uuid
+        historyShareMode:
+          $ref: '#/components/schemas/HistoryShareMode'
       additionalProperties: false
+
+    HistoryShareMode:
+      type: string
+      description: >-
+        None grants no access to messages sent before joining. Last50 grants
+        the most recent 50 messages. AllAvailable grants everything the
+        grantor themself can access. Actual key delivery still requires a
+        separate call to /api/chats/{id}/messages/history-envelopes by an
+        existing member.
+      enum: [None, Last50, AllAvailable]
 
     Chat:
       type: object
@@ -467,11 +757,6 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/User'
-        lastMessage:
-          type: object
-          nullable: true
-          allOf:
-            - $ref: '#/components/schemas/Message'
       additionalProperties: false
 
     User:
@@ -487,35 +772,340 @@ components:
           type: string
       additionalProperties: false
 
-    Message:
+    CryptoProfile:
+      type: object
+      required:
+        - userId
+        - keyVersion
+        - encryptionPublicKey
+        - signingPublicKey
+      properties:
+        userId:
+          type: string
+          format: uuid
+        keyVersion:
+          type: integer
+        encryptionPublicKey:
+          type: string
+          description: Base64-encoded X25519 public key (32 bytes)
+        signingPublicKey:
+          type: string
+          description: Base64-encoded Ed25519 public key (32 bytes)
+      additionalProperties: false
+
+    CryptoProfileWithBackup:
+      allOf:
+        - $ref: '#/components/schemas/CryptoProfile'
+        - type: object
+          required:
+            - encryptedBackupJson
+          properties:
+            encryptedBackupJson:
+              type: string
+              description: Client-encrypted backup of the user's private keys
+              maxLength: 50000
+
+    RegisterCryptoProfileRequest:
+      type: object
+      required:
+        - keyVersion
+        - encryptionPublicKey
+        - signingPublicKey
+        - encryptedBackupJson
+      properties:
+        keyVersion:
+          type: integer
+          enum: [1]
+        encryptionPublicKey:
+          type: string
+          description: Base64-encoded X25519 public key, must decode to exactly 32 bytes
+        signingPublicKey:
+          type: string
+          description: Base64-encoded Ed25519 public key, must decode to exactly 32 bytes
+        encryptedBackupJson:
+          type: string
+          maxLength: 50000
+      additionalProperties: false
+
+    UpdateCryptoBackupRequest:
+      type: object
+      required:
+        - encryptedBackupJson
+      properties:
+        encryptedBackupJson:
+          type: string
+          maxLength: 50000
+      additionalProperties: false
+
+    ChatCryptoSnapshot:
+      type: object
+      required:
+        - chatId
+        - membershipVersion
+        - members
+      properties:
+        chatId:
+          type: string
+          format: uuid
+        membershipVersion:
+          type: integer
+          format: int64
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/CryptoProfile'
+      additionalProperties: false
+
+    EncryptedEnvelope:
+      type: object
+      required:
+        - recipientUserId
+        - recipientKeyVersion
+        - createdByUserId
+        - creatorKeyVersion
+        - envelopeType
+        - wrappingEphemeralPublicKey
+        - wrappedKeyNonce
+        - wrappedKeyCiphertext
+        - wrappedKeyMac
+        - envelopeSignature
+      properties:
+        recipientUserId:
+          type: string
+          format: uuid
+        recipientKeyVersion:
+          type: integer
+        createdByUserId:
+          type: string
+          format: uuid
+        creatorKeyVersion:
+          type: integer
+        envelopeType:
+          type: integer
+          description: 1 = OriginalDelivery, 2 = HistoryShare
+        wrappingEphemeralPublicKey:
+          type: string
+          description: Base64-encoded X25519 ephemeral public key (32 bytes)
+        wrappedKeyNonce:
+          type: string
+          description: Base64-encoded AES-GCM nonce (12 bytes)
+        wrappedKeyCiphertext:
+          type: string
+          description: Base64-encoded wrapped message key (32 bytes)
+        wrappedKeyMac:
+          type: string
+          description: Base64-encoded AES-GCM tag (16 bytes)
+        envelopeSignature:
+          type: string
+          description: Base64-encoded Ed25519 signature (64 bytes)
+      additionalProperties: false
+
+    EncryptedEnvelopeInput:
+      type: object
+      required:
+        - recipientUserId
+        - recipientKeyVersion
+        - wrappingEphemeralPublicKey
+        - wrappedKeyNonce
+        - wrappedKeyCiphertext
+        - wrappedKeyMac
+        - envelopeSignature
+      properties:
+        recipientUserId:
+          type: string
+          format: uuid
+        recipientKeyVersion:
+          type: integer
+        wrappingEphemeralPublicKey:
+          type: string
+        wrappedKeyNonce:
+          type: string
+        wrappedKeyCiphertext:
+          type: string
+        wrappedKeyMac:
+          type: string
+        envelopeSignature:
+          type: string
+      additionalProperties: false
+
+    EncryptedMessage:
       type: object
       required:
         - messageId
-        - senderId
         - chatId
+        - senderId
+        - senderKeyVersion
         - seq
-        - content
+        - protocolVersion
+        - membershipVersion
         - createdAt
+        - isEdited
+        - isDeleted
       properties:
         messageId:
-          type: string
-          format: uuid
-        senderId:
           type: string
           format: uuid
         chatId:
           type: string
           format: uuid
+        senderId:
+          type: string
+          format: uuid
+        senderKeyVersion:
+          type: integer
         seq:
           type: integer
           format: int64
           minimum: 0
-        content:
+        protocolVersion:
+          type: integer
+        membershipVersion:
+          type: integer
+          format: int64
+        payloadNonce:
           type: string
-          minLength: 1
+          description: Base64-encoded AES-GCM nonce (12 bytes). Empty if isDeleted.
+        payloadCiphertext:
+          type: string
+          description: Base64-encoded encrypted message body. Empty if isDeleted.
+        payloadMac:
+          type: string
+          description: Base64-encoded AES-GCM tag (16 bytes). Empty if isDeleted.
+        signature:
+          type: string
+          description: Base64-encoded Ed25519 signature over the payload (64 bytes). Empty if isDeleted.
+        envelope:
+          $ref: '#/components/schemas/EncryptedEnvelope'
+          description: The envelope addressed to the requesting user only.
         createdAt:
           type: string
           format: date-time
+        isEdited:
+          type: boolean
+        editedAt:
+          type: string
+          format: date-time
+          nullable: true
+        isDeleted:
+          type: boolean
+        deletedAt:
+          type: string
+          format: date-time
+          nullable: true
+      additionalProperties: false
+
+    SendEncryptedMessageRequest:
+      type: object
+      required:
+        - messageId
+        - protocolVersion
+        - senderKeyVersion
+        - membershipVersion
+        - payloadNonce
+        - payloadCiphertext
+        - payloadMac
+        - signature
+        - envelopes
+        - replyingToMessageId
+      properties:
+        messageId:
+          type: string
+          format: uuid
+          description: Client-generated; used for idempotency on retry.
+        protocolVersion:
+          type: integer
+          enum: [1]
+        senderKeyVersion:
+          type: integer
+        membershipVersion:
+          type: integer
+          format: int64
+          description: Must match the chat's current membershipVersion, or the request is rejected with 409.
+        payloadNonce:
+          type: string
+        payloadCiphertext:
+          type: string
+          maxLength: 87381
+        payloadMac:
+          type: string
+        signature:
+          type: string
+        envelopes:
+          type: array
+          description: Exactly one envelope per current chat member, including the sender.
+          items:
+            $ref: '#/components/schemas/EncryptedEnvelopeInput'
+        ReplyingToMessageId:
+          type: string
+          format: uuid
+          description: the message we want to reply to
+      additionalProperties: false
+
+    EditEncryptedMessageRequest:
+      type: object
+      required:
+        - payloadNonce
+        - payloadCiphertext
+        - payloadMac
+        - signature
+      properties:
+        payloadNonce:
+          type: string
+        payloadCiphertext:
+          type: string
+          maxLength: 87381
+        payloadMac:
+          type: string
+        signature:
+          type: string
+      additionalProperties: false
+
+    HistoryEnvelopeInput:
+      type: object
+      required:
+        - messageId
+        - recipientKeyVersion
+        - creatorKeyVersion
+        - wrappingEphemeralPublicKey
+        - wrappedKeyNonce
+        - wrappedKeyCiphertext
+        - wrappedKeyMac
+        - envelopeSignature
+      properties:
+        messageId:
+          type: string
+          format: uuid
+        recipientKeyVersion:
+          type: integer
+        creatorKeyVersion:
+          type: integer
+        wrappingEphemeralPublicKey:
+          type: string
+        wrappedKeyNonce:
+          type: string
+        wrappedKeyCiphertext:
+          type: string
+        wrappedKeyMac:
+          type: string
+        envelopeSignature:
+          type: string
+      additionalProperties: false
+
+    GrantHistoryRequest:
+      type: object
+      required:
+        - recipientUserId
+        - envelopes
+      properties:
+        recipientUserId:
+          type: string
+          format: uuid
+        envelopes:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/HistoryEnvelopeInput'
       additionalProperties: false
 
     InitiateUploadRequest:

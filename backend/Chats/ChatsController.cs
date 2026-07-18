@@ -8,6 +8,18 @@ using Backend.Models;
 
 namespace Backend.Chats;
 
+public enum HistoryShareMode
+{
+    None = 0,
+    Last50 = 1,
+    AllAvailable = 2
+}
+
+public record AddUserRequest(
+    Guid UserId,
+    HistoryShareMode HistoryShareMode
+);
+
 [ApiController]
 [Route("api/chats")]
 [Authorize]
@@ -88,7 +100,7 @@ public class ChatsController : ControllerBase
         };
 
         chat.ChatUsers = memberIds
-            .Select(id => new ChatUser { UserId = id, Chat = chat })
+            .Select(id => new ChatUser { UserId = id, Chat = chat, JoinedAtSeq = 0, HistorySharedFromSeq = 0 })
             .ToList();
 
         _db.Chats.Add(chat);
@@ -158,25 +170,46 @@ public class ChatsController : ControllerBase
         if (alreadyMember)
             return Conflict("User is already in this chat.");
 
-        _db.ChatUsers.Add(new ChatUser { ChatId = id, UserId = request.UserId });
+        long? historyFrom =
+            request.HistoryShareMode switch
+            {
+                HistoryShareMode.None => null,
+
+                HistoryShareMode.Last50 =>
+                    Math.Max(
+                        1,
+                        chat.NextMessageSeq - 50
+                    ),
+
+                HistoryShareMode.AllAvailable => 1,
+
+                _ => throw new ArgumentOutOfRangeException()
+            };
+
+        chat.ChatUsers.Add(new ChatUser
+        {
+            ChatId = chat.Id,
+            UserId = request.UserId,
+            JoinedAt = DateTime.UtcNow,
+            JoinedAtSeq = chat.NextMessageSeq,
+            HistorySharedFromSeq = historyFrom
+        });
+
+        chat.MembershipVersion++;
+
         await _db.SaveChangesAsync();
 
-        var user = await _db.Users.FirstOrDefaultAsync(user => user.Id == userId, CancellationToken.None);
+        var addedUser = await _db.Users.FirstOrDefaultAsync(u => u.Id == request.UserId, CancellationToken.None);
 
-        if (user is null)
-        {
+        if (addedUser is null)
             return NotFound("User not found.");
-        }
+
 
         var recipientIds = chat.ChatUsers
             .Select(chatUser => chatUser.UserId)
             .ToList();
 
-        await _notifier.UserAddedAsync(
-            recipientIds,
-            id,
-            user.ToDto()
-        );
+        await _notifier.UserAddedAsync(recipientIds, id, addedUser.ToDto());
 
         return Created($"/api/chats/{id}/users/{request.UserId}", null);
     }
@@ -189,6 +222,12 @@ public class ChatsController : ControllerBase
 
         var requesterIsMember = await _db.ChatUsers
             .AnyAsync(cu => cu.ChatId == id && cu.UserId == requesterId);
+
+        var chat = await _db.Chats
+            .FirstOrDefaultAsync(c => c.Id == id);
+
+        if (chat is null)
+            return NotFound("Chat not found");
 
         if (!requesterIsMember)
             return NotFound("Chat not found.");
@@ -205,6 +244,7 @@ public class ChatsController : ControllerBase
             .ToListAsync();
 
         _db.ChatUsers.Remove(membership);
+        chat.MembershipVersion++;
         await _db.SaveChangesAsync();
 
         await _notifier.UserRemovedAsync(
