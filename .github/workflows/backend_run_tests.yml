@@ -1,9 +1,10 @@
 name: backend tests
 
 on:
-  pull_request:
-    paths:
-      - '**.cs'
+  workflow_run:
+    workflows: ["backend compilation"]
+    types:
+      - completed
 
 jobs:
   run_tests:
@@ -12,6 +13,21 @@ jobs:
     permissions:
       checks: write
       contents: read
+    
+    services:
+      postgres:
+        image: postgres:latest
+        env:
+          POSTGRES_DB: testdb
+          POSTGRES_USER: user
+          POSTGRES_PASSWORD: password
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
 
     steps:
       - name: Check out Git repository

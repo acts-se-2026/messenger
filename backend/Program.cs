@@ -6,6 +6,10 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Backend.Chats;
 using Backend.Hubs;
+using Amazon.S3;
+using Backend.Attachments;
+using Amazon.Extensions.NETCore.Setup;
+
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -13,6 +17,38 @@ builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection")));
 
 builder.Services.AddScoped<TokenService>();
+
+var useLocalStorage = builder.Configuration.GetValue<bool>("USE_LOCAL_STORAGE");
+
+if (useLocalStorage)
+{
+    var localServiceUrl = builder.Configuration["AWS:ServiceURL"]
+                          ?? throw new InvalidOperationException("AWS:ServiceURL required when USE_LOCAL_STORAGE=true.");
+
+    var s3Config = new AmazonS3Config
+    {
+        ServiceURL = localServiceUrl,
+        ForcePathStyle = true,
+        UseHttp = true,
+        AuthenticationRegion = builder.Configuration["AWS:Region"] ?? "us-east-1"
+    };
+
+    var accessKey = builder.Configuration["AWS:AccessKey"]
+                    ?? throw new InvalidOperationException("AWS:AccessKey required when USE_LOCAL_STORAGE=true.");
+    var secretKey = builder.Configuration["AWS:SecretKey"]
+                    ?? throw new InvalidOperationException("AWS:SecretKey required when USE_LOCAL_STORAGE=true.");
+
+    builder.Services.AddSingleton<IAmazonS3>(new AmazonS3Client(accessKey, secretKey, s3Config));
+}
+else
+{
+    builder.Services.AddDefaultAWSOptions(builder.Configuration.GetAWSOptions());
+    builder.Services.AddAWSService<IAmazonS3>();
+}
+
+builder.Services.AddScoped<IS3Service, S3Service>();
+
+    
 
 var jwtKey = builder.Configuration["Jwt:Key"]
              ?? throw new InvalidOperationException("Jwt:Key is not configured.");

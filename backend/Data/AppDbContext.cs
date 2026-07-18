@@ -16,6 +16,7 @@ public class AppDbContext : DbContext
 
     public DbSet<MessageKeyEnvelope> MessageKeyEnvelopes => Set<MessageKeyEnvelope>();
 
+    public DbSet<Attachment> Attachments => Set<Attachment>();
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);

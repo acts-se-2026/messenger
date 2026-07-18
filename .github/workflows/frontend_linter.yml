@@ -1,9 +1,10 @@
-name: frontend test
+name: frontend linter
 
 on:
-  pull_request:
-    paths:
-      - '**.dart'
+  workflow_run:
+    workflows: ["frontend compilation"]
+    types:
+      - completed
 
 jobs:
   linter:

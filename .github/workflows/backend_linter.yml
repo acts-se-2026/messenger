@@ -1,4 +1,4 @@
-name: backend test
+name: backend linter
 
 on:
   pull_request:

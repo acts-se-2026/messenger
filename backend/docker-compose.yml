@@ -1,7 +1,7 @@
 services:
   messenger:
-    build: .
-    restart: unless-stopped
+    image: satya0407/messenger:${APP_VERSION:-latest}
+    restart: always
     ports:
       - "7123:7123"
     environment:
@@ -40,3 +40,27 @@ services:
 
 volumes:
   postgres_data:
+      - ASPNETCORE_URLS=http://0.0.0.0:7123
+      - ConnectionStrings__Default=Data Source=/app/data/messagingapp.db
+      - USE_LOCAL_STORAGE=${USE_LOCAL_STORAGE:-false}
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_KEY}
+      - AWS_REGION=eu-central-1
+      - AWS__ServiceURL=http://minio:9000
+      - AWS__AccessKey=local_access_key
+      - AWS__SecretKey=local_secret_key
+
+  minio:
+    image: minio/minio
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: local_access_key
+      MINIO_ROOT_PASSWORD: local_secret_key
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio_data:/data
+
+volumes:
+  minio_data:
