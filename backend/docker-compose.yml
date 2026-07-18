@@ -13,6 +13,15 @@ services:
         Database=messenger;
         Username=postgres;
         Password=${POSTGRES_PASSWORD}
+      USE_LOCAL_STORAGE: ${USE_LOCAL_STORAGE:-false}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_KEY}
+      AWS_REGION: eu-central-1
+      AWS__ServiceURL: http://minio:9000
+      AWS__AccessKey: local_access_key
+      AWS__SecretKey: local_secret_key
+    volumes:
+      - ./data:/app/data
     depends_on:
       db:
         condition: service_healthy
@@ -38,18 +47,6 @@ services:
       timeout: 5s
       retries: 10
 
-volumes:
-  postgres_data:
-      - ASPNETCORE_URLS=http://0.0.0.0:7123
-      - ConnectionStrings__Default=Data Source=/app/data/messagingapp.db
-      - USE_LOCAL_STORAGE=${USE_LOCAL_STORAGE:-false}
-      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY}
-      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_KEY}
-      - AWS_REGION=eu-central-1
-      - AWS__ServiceURL=http://minio:9000
-      - AWS__AccessKey=local_access_key
-      - AWS__SecretKey=local_secret_key
-
   minio:
     image: minio/minio
     ports:
@@ -63,4 +60,5 @@ volumes:
       - minio_data:/data
 
 volumes:
+  postgres_data:
   minio_data:
