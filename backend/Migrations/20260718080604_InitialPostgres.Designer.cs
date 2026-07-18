@@ -12,7 +12,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace WebAPIClient.Migrations
 {
     [DbContext(typeof(AppDbContext))]
-    [Migration("20260717100453_InitialPostgres")]
+    [Migration("20260718080604_InitialPostgres")]
     partial class InitialPostgres
     {
         /// <inheritdoc />
@@ -24,6 +24,48 @@ namespace WebAPIClient.Migrations
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
+
+            modelBuilder.Entity("Backend.Models.Attachment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ContentType")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("FileName")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("MessageId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("S3Key")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<long>("SizeBytes")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("UploaderId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("MessageId");
+
+                    b.HasIndex("UploaderId");
+
+                    b.ToTable("Attachments");
+                });
 
             modelBuilder.Entity("Backend.Models.Chat", b =>
                 {
@@ -115,6 +157,9 @@ namespace WebAPIClient.Migrations
 
                     b.Property<int>("ProtocolVersion")
                         .HasColumnType("integer");
+
+                    b.Property<Guid?>("ReplyingTo")
+                        .HasColumnType("uuid");
 
                     b.Property<Guid>("SenderId")
                         .HasColumnType("uuid");
@@ -260,6 +305,23 @@ namespace WebAPIClient.Migrations
                     b.HasKey("UserId");
 
                     b.ToTable("UserCryptoProfiles");
+                });
+
+            modelBuilder.Entity("Backend.Models.Attachment", b =>
+                {
+                    b.HasOne("Backend.Models.Message", "Message")
+                        .WithMany()
+                        .HasForeignKey("MessageId");
+
+                    b.HasOne("Backend.Models.User", "Uploader")
+                        .WithMany()
+                        .HasForeignKey("UploaderId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Message");
+
+                    b.Navigation("Uploader");
                 });
 
             modelBuilder.Entity("Backend.Models.ChatUser", b =>
