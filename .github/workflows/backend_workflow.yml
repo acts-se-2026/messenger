@@ -1,0 +1,90 @@
+name: backend workflow
+
+on:
+  pull_request:
+    paths:
+      - '**.cs'
+
+jobs:
+  compilation_check:
+    name: compilation_check
+    runs-on: ubuntu-latest
+    permissions:
+      checks: write
+      contents: read
+
+    steps:
+      - name: Check repository
+        uses: actions/checkout@v4
+      
+      - name: set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      
+      - name: restore dependencies
+        run: dotnet restore backend/
+      
+      - name: build project
+        run: dotnet build --configuration Release --no-restore backend/
+  
+  backend_linter:
+    needs: compilation_check
+    name: backend linter
+    runs-on: ubuntu-latest
+    permissions:
+      checks: write
+      contents: read
+    
+    steps:
+      - name: Check out Git repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: restore dependencies
+        run: dotnet restore backend/
+      
+      - name: run linters
+        uses: wearerequired/lint-action@v2
+  
+  backend_run_tests:
+    needs: compilation_check
+    name: backend run tests
+    runs-on: ubuntu-latest
+    permissions:
+      checks: write
+      contents: read
+    
+    services:
+      postgres:
+        image: postgres:latest
+        env:
+          POSTGRES_DB: testdb
+          POSTGRES_USER: user
+          POSTGRES_PASSWORD: password
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+    steps:
+      - name: Check out Git repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: restore dependencies
+        run: dotnet restore backend/Backend.Tests/Backend.Tests.csproj
+
+      - name: run tests
+        run: dotnet test backend/Backend.Tests/Backend.Tests.csproj --configuration Release --no-restore
