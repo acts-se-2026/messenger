@@ -25,6 +25,13 @@ class EncryptedMessageDeletedEvent {
       {required this.chatId, required this.messageId});
 }
 
+class EncryptedHistoryAvailableEvent {
+  final String chatId;
+  final int count;
+  const EncryptedHistoryAvailableEvent(
+      {required this.chatId, required this.count});
+}
+
 class SignalRService {
   static final SignalRService instance = SignalRService._();
   SignalRService._();
@@ -47,6 +54,8 @@ class SignalRService {
       StreamController<EncryptedMessageModel>.broadcast();
   final _encryptedMsgDeletedController =
       StreamController<EncryptedMessageDeletedEvent>.broadcast();
+  final _encryptedHistoryAvailableController =
+      StreamController<EncryptedHistoryAvailableEvent>.broadcast();
 
   Stream<MessageModel> get onMessage => _messageController.stream;
   Stream<ChatModel> get onChatCreated => _chatCreatedController.stream;
@@ -59,6 +68,8 @@ class SignalRService {
       _encryptedMsgEditedController.stream;
   Stream<EncryptedMessageDeletedEvent> get onEncryptedMessageDeleted =>
       _encryptedMsgDeletedController.stream;
+  Stream<EncryptedHistoryAvailableEvent> get onEncryptedHistoryAvailable =>
+      _encryptedHistoryAvailableController.stream;
 
   static const _sep = '\x1e';
 
@@ -161,22 +172,31 @@ class SignalRService {
           _encryptedMsgEditedController.add(
             EncryptedMessageModel.fromJson(args[0] as Map<String, dynamic>),
           );
-        } else if (target == 'encryptedmessagedeleted') {
+        } else if (target == 'messagedeleted') {
+          // Backend sends: { chatId, messageId } as a single JSON object in args[0].
           try {
             if (args[0] is Map<String, dynamic>) {
-              // Any object with chatId + messageId (full EncryptedMessage or lighter tombstone).
               final data = args[0] as Map<String, dynamic>;
               _encryptedMsgDeletedController.add(EncryptedMessageDeletedEvent(
-                chatId: data['chatId'] as String,
-                messageId: data['messageId'] as String,
+                chatId: data['chatId'].toString(),
+                messageId: data['messageId'].toString(),
               ));
             } else if (args.length >= 2) {
-              // Two-arg [chatId, messageId] format.
               _encryptedMsgDeletedController.add(EncryptedMessageDeletedEvent(
-                chatId: args[0] as String,
-                messageId: args[1] as String,
+                chatId: args[0].toString(),
+                messageId: args[1].toString(),
               ));
             }
+          } catch (_) {}
+        } else if (target == 'encryptedhistoryavailable') {
+          // Backend sends: { chatId, count } after grantMessageHistory completes.
+          try {
+            final data = args[0] as Map<String, dynamic>;
+            _encryptedHistoryAvailableController
+                .add(EncryptedHistoryAvailableEvent(
+              chatId: data['chatId'].toString(),
+              count: (data['count'] as num).toInt(),
+            ));
           } catch (_) {}
         }
       case 3:

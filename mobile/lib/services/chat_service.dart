@@ -87,7 +87,7 @@ class ChatService {
     try {
       final response = await _http.post(
         '/api/chats/$chatId/users',
-        {'userId': userId, 'historyShareMode': historyShareMode},
+        {'userId': userId, 'historyShareMode': historyShareMode == 'None' ? 0 : historyShareMode == 'Last50' ? 1 : 2},
         await _authHeader(),
       );
       return response.statusCode == 201;
