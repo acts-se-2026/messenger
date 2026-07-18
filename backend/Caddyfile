@@ -1,0 +1,6 @@
+http://localhost {
+    reverse_proxy messenger1:7123 messenger2:7123 messenger3:7123 {
+        lb_policy cookie
+        lb_try_duration 5s
+    }
+}

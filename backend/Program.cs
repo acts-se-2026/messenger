@@ -119,6 +119,9 @@ builder.Services.AddSwaggerGen(options =>
     });
 });
 
+var redisConnectionString = builder.Configuration["Redis:ConnectionString"]
+    ?? throw new InvalidOperationException("Redis:ConnectionString is not configured.");
+
 builder.Services.AddSignalR(options =>
 {
     options.EnableDetailedErrors =
@@ -126,7 +129,7 @@ builder.Services.AddSignalR(options =>
 
     options.MaximumReceiveMessageSize =
         16 * 1024;
-});
+}).AddStackExchangeRedis(redisConnectionString);
 
 builder.Services.AddScoped<IChatMessageService, ChatMessageService>();
 
