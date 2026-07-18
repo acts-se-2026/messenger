@@ -113,6 +113,9 @@ namespace WebAPIClient.Migrations
                     b.Property<int>("ProtocolVersion")
                         .HasColumnType("integer");
 
+                    b.Property<Guid?>("ReplyingTo")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid>("SenderId")
                         .HasColumnType("uuid");
 
