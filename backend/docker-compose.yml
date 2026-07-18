@@ -18,6 +18,7 @@ services:
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_KEY}
       AWS_REGION: eu-central-1
       AWS__ServiceURL: http://minio:9000
+      AWS__PublicServiceURL: http://10.0.2.2:9000
       AWS__AccessKey: local_access_key
       AWS__SecretKey: local_secret_key
     volumes:

@@ -25,25 +25,30 @@ if (useLocalStorage)
     var localServiceUrl = builder.Configuration["AWS:ServiceURL"]
                           ?? throw new InvalidOperationException("AWS:ServiceURL required when USE_LOCAL_STORAGE=true.");
 
-    var s3Config = new AmazonS3Config
-    {
-        ServiceURL = localServiceUrl,
-        ForcePathStyle = true,
-        UseHttp = true,
-        AuthenticationRegion = builder.Configuration["AWS:Region"] ?? "us-east-1"
-    };
-
     var accessKey = builder.Configuration["AWS:AccessKey"]
                     ?? throw new InvalidOperationException("AWS:AccessKey required when USE_LOCAL_STORAGE=true.");
     var secretKey = builder.Configuration["AWS:SecretKey"]
                     ?? throw new InvalidOperationException("AWS:SecretKey required when USE_LOCAL_STORAGE=true.");
+    var region = builder.Configuration["AWS:Region"] ?? "us-east-1";
 
-    builder.Services.AddSingleton<IAmazonS3>(new AmazonS3Client(accessKey, secretKey, s3Config));
+    AmazonS3Client BuildLocalClient(string serviceUrl) => new(accessKey, secretKey, new AmazonS3Config
+    {
+        ServiceURL = serviceUrl,
+        ForcePathStyle = true,
+        UseHttp = true,
+        AuthenticationRegion = region
+    });
+
+    builder.Services.AddSingleton<IAmazonS3>(BuildLocalClient(localServiceUrl));
+
+    var publicServiceUrl = builder.Configuration["AWS:PublicServiceURL"] ?? localServiceUrl;
+    builder.Services.AddKeyedSingleton<IAmazonS3>("presign", BuildLocalClient(publicServiceUrl));
 }
 else
 {
     builder.Services.AddDefaultAWSOptions(builder.Configuration.GetAWSOptions());
     builder.Services.AddAWSService<IAmazonS3>();
+    builder.Services.AddKeyedSingleton<IAmazonS3>("presign", (sp, _) => sp.GetRequiredService<IAmazonS3>());
 }
 
 builder.Services.AddScoped<IS3Service, S3Service>();
