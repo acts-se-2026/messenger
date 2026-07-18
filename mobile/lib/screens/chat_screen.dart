@@ -1,11 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:uuid/uuid.dart';
 import '../crypto/crypto_profile.dart';
 import '../crypto/e2ee_service.dart';
+import '../models/attachment_model.dart';
 import '../models/chat_model.dart';
 import '../models/encrypted_message_model.dart';
+import '../services/attachment_service.dart';
 import '../services/chat_service.dart';
 import '../services/http_service.dart';
 import '../services/key_service.dart';
@@ -54,6 +58,9 @@ class _ChatScreenState extends State<ChatScreen> {
   StreamSubscription<UserAddedEvent>? _userAddedSub;
   StreamSubscription<UserRemovedEvent>? _userRemovedSub;
   StreamSubscription<String>? _chatDeletedSub;
+  StreamSubscription<EncryptedHistoryAvailableEvent>? _historyAvailableSub;
+  PlatformFile? _pendingAttachment;
+  final Set<String> _downloadingAttachments = {};
 
   void _rebuildNameCache() {
     for (final u in widget.chat.chatters) {
@@ -119,7 +126,7 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  Future<bool> _sendEncrypted(String text) async {
+  Future<bool> _sendEncrypted(String text, {String? attachmentId}) async {
     try {
       final identity = KeyService.instance.localIdentity ??
           await KeyService.instance.loadIdentity();
@@ -154,8 +161,14 @@ class _ChatScreenState extends State<ChatScreen> {
           senderIdentity: identity,
           chatMembers: members,
         );
-        return ChatService.instance
+        final ok = await ChatService.instance
             .sendEncryptedMessage(widget.chat.id, payload);
+        if (ok && attachmentId != null) {
+          AttachmentService.instance
+              .linkToMessage(attachmentId, messageId)
+              .ignore();
+        }
+        return ok;
       }
 
       var snapshot =
@@ -267,6 +280,12 @@ class _ChatScreenState extends State<ChatScreen> {
       );
     });
 
+    _historyAvailableSub =
+        SignalRService.instance.onEncryptedHistoryAvailable.listen((event) {
+      if (event.chatId != widget.chat.id || !mounted) return;
+      _loadMessages();
+    });
+
     _loadMessages();
   }
 
@@ -279,6 +298,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _userAddedSub?.cancel();
     _userRemovedSub?.cancel();
     _chatDeletedSub?.cancel();
+    _historyAvailableSub?.cancel();
     _msgController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -435,6 +455,12 @@ class _ChatScreenState extends State<ChatScreen> {
     if (preview.startsWith('> ') && preview.contains('\n\n')) {
       preview = preview.substring(preview.indexOf('\n\n') + 2);
     }
+    // For attachment messages, use the filename as the preview text.
+    final att = AttachmentInfo.fromPlaintext(preview);
+    if (att != null) {
+      final body = AttachmentInfo.bodyFrom(preview).trim();
+      preview = body.isNotEmpty ? '📎 ${att.fileName}: $body' : '📎 ${att.fileName}';
+    }
     setState(() {
       _replyingTo = msg;
       _replyPreviewText = preview;
@@ -444,11 +470,19 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _startEdit(MessageModel msg) {
     if (_isDeletedMsg(msg)) return;
-    final current = _displayTextFor(msg);
+    var current = _displayTextFor(msg);
+    // Strip attachment prefix — editing only modifies the text caption.
+    final att = AttachmentInfo.fromPlaintext(current);
+    if (att != null) current = AttachmentInfo.bodyFrom(current);
+    // Strip nested reply prefix so the user edits only the main body.
+    if (current.startsWith('> ') && current.contains('\n\n')) {
+      current = current.substring(current.indexOf('\n\n') + 2);
+    }
     setState(() {
       _editingMessage = msg;
       _replyingTo = null;
       _replyPreviewText = null;
+      _pendingAttachment = null;
     });
     _msgController.text = current;
   }
@@ -500,7 +534,9 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _showMessageOptions(MessageModel msg) {
     final isMe = msg.senderId == widget.myUserId;
-    final canEdit = isMe && !_isDeletedMsg(msg);
+    final isAttachment =
+        AttachmentInfo.fromPlaintext(_displayTextFor(msg)) != null;
+    final canEdit = isMe && !_isDeletedMsg(msg) && !isAttachment;
     showModalBottomSheet(
       context: context,
       shape: const RoundedRectangleBorder(
@@ -559,7 +595,8 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _send() async {
     final text = _msgController.text.trim();
-    if (text.isEmpty || _sending) return;
+    final pendingAtt = _pendingAttachment;
+    if ((text.isEmpty && pendingAtt == null) || _sending) return;
 
     // Edit via server API — re-encrypt with the original AES key.
     if (_editingMessage != null) {
@@ -574,7 +611,7 @@ class _ChatScreenState extends State<ChatScreen> {
       return;
     }
 
-    // Build text with optional reply quote prefix
+    // Build text with optional reply quote prefix.
     String finalText = text;
     if (_replyingTo != null && _replyPreviewText != null) {
       final senderName = _knownNames[_replyingTo!.senderId] ?? 'Unknown';
@@ -589,11 +626,46 @@ class _ChatScreenState extends State<ChatScreen> {
       _sendError = null;
       _replyingTo = null;
       _replyPreviewText = null;
+      _pendingAttachment = null;
     });
     _msgController.clear();
 
+    String? attachmentId;
+
+    // Upload attachment before encrypting the message.
+    if (pendingAtt != null) {
+      try {
+        final bytes = pendingAtt.bytes!;
+        if (bytes.isEmpty) throw Exception('File is empty');
+        final mime = _mimeFromExtension(pendingAtt.name);
+        final upload = await AttachmentService.instance
+            .initiateUpload(pendingAtt.name, mime, bytes.length);
+        await AttachmentService.instance
+            .uploadToS3(upload.uploadUrl, bytes, mime);
+        await AttachmentService.instance.confirmUpload(upload.id);
+        final att = AttachmentInfo(
+          id: upload.id,
+          fileName: pendingAtt.name,
+          contentType: mime,
+          sizeBytes: bytes.length,
+        );
+        // Attachment header goes first; reply prefix and text follow.
+        finalText = att.toPlaintextPrefix() + finalText;
+        attachmentId = upload.id;
+      } catch (e) {
+        if (mounted) {
+          setState(() {
+            _sending = false;
+            _sendError = 'Upload failed: $e';
+          });
+        }
+        return;
+      }
+    }
+
     try {
-      final encrypted = await _sendEncrypted(finalText);
+      final encrypted =
+          await _sendEncrypted(finalText, attachmentId: attachmentId);
       if (!encrypted) {
         await SignalRService.instance.sendMessage(widget.chat.id, finalText);
       }
@@ -605,6 +677,63 @@ class _ChatScreenState extends State<ChatScreen> {
     } finally {
       if (mounted) setState(() => _sending = false);
     }
+  }
+
+  Future<void> _pickAttachment() async {
+    final result = await FilePicker.platform.pickFiles(withData: true);
+    if (result == null || result.files.isEmpty) return;
+    final file = result.files.first;
+    if (file.bytes == null) return;
+    setState(() => _pendingAttachment = file);
+  }
+
+  Future<void> _downloadAttachment(String id) async {
+    if (_downloadingAttachments.contains(id)) return;
+    setState(() => _downloadingAttachments.add(id));
+    try {
+      final url = await AttachmentService.instance.getDownloadUrl(id);
+      if (!mounted) return;
+      if (url != null) {
+        await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not get download link.')));
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Download failed.')));
+      }
+    } finally {
+      if (mounted) setState(() => _downloadingAttachments.remove(id));
+    }
+  }
+
+  static String _mimeFromExtension(String fileName) {
+    final ext = fileName.split('.').last.toLowerCase();
+    const map = {
+      'jpg': 'image/jpeg',
+      'jpeg': 'image/jpeg',
+      'png': 'image/png',
+      'gif': 'image/gif',
+      'webp': 'image/webp',
+      'mp4': 'video/mp4',
+      'mov': 'video/quicktime',
+      'avi': 'video/x-msvideo',
+      'mp3': 'audio/mpeg',
+      'wav': 'audio/wav',
+      'ogg': 'audio/ogg',
+      'pdf': 'application/pdf',
+      'doc': 'application/msword',
+      'docx':
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'xls': 'application/vnd.ms-excel',
+      'xlsx':
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'zip': 'application/zip',
+      'txt': 'text/plain',
+    };
+    return map[ext] ?? 'application/octet-stream';
   }
 
   Future<void> _editViaApi(MessageModel editing, String newText) async {
@@ -816,11 +945,16 @@ class _ChatScreenState extends State<ChatScreen> {
                           }
 
                           final msg = item as MessageModel;
-                          final displayContent = _displayTextFor(msg);
+                          final rawContent = _displayTextFor(msg);
                           // Hide messages with empty content (shouldn't appear).
-                          if (displayContent.isEmpty) {
+                          if (rawContent.isEmpty) {
                             return const SizedBox.shrink();
                           }
+                          // Parse optional attachment prefix from decrypted text.
+                          final att = AttachmentInfo.fromPlaintext(rawContent);
+                          final displayContent = att != null
+                              ? AttachmentInfo.bodyFrom(rawContent)
+                              : rawContent;
                           final isMe = msg.senderId == widget.myUserId;
                           final isDeleted = _isDeletedMsg(msg);
                           final isEdited = _editedMessages.contains(msg.messageId);
@@ -834,6 +968,12 @@ class _ChatScreenState extends State<ChatScreen> {
                                 ? _knownNames[msg.senderId]
                                 : null,
                             displayContent: displayContent,
+                            attachmentInfo: att,
+                            isDownloadingAttachment: att != null &&
+                                _downloadingAttachments.contains(att.id),
+                            onDownload: att != null
+                                ? () => _downloadAttachment(att.id)
+                                : null,
                             onOptions: isDeleted ? null : () => _showMessageOptions(msg),
                             onDoubleTap: isDeleted ? null : () => _startReply(msg),
                           );
@@ -865,10 +1005,16 @@ class _ChatScreenState extends State<ChatScreen> {
                 _msgController.clear();
               }),
             ),
+          if (_pendingAttachment != null)
+            _PendingAttachmentBar(
+              fileName: _pendingAttachment!.name,
+              onRemove: () => setState(() => _pendingAttachment = null),
+            ),
           _MessageInput(
             controller: _msgController,
             sending: _sending,
             onSend: _send,
+            onAttach: _pickAttachment,
           ),
         ],
       ),
@@ -1050,6 +1196,9 @@ class _MessageBubble extends StatelessWidget {
   final bool isEdited;
   final String? senderName;
   final String displayContent;
+  final AttachmentInfo? attachmentInfo;
+  final bool isDownloadingAttachment;
+  final VoidCallback? onDownload;
   final VoidCallback? onOptions;
   final VoidCallback? onDoubleTap;
 
@@ -1060,12 +1209,91 @@ class _MessageBubble extends StatelessWidget {
     this.isDeleted = false,
     this.isEdited = false,
     this.senderName,
+    this.attachmentInfo,
+    this.isDownloadingAttachment = false,
+    this.onDownload,
     this.onOptions,
     this.onDoubleTap,
   });
 
   String _formatTime(DateTime t) =>
       '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+
+  Widget _buildAttachmentCard(
+      AttachmentInfo info, Color textColor, ColorScheme scheme) {
+    final icon = switch (info.mimeCategory) {
+      'image' => Icons.image_rounded,
+      'video' => Icons.videocam_rounded,
+      'audio' => Icons.music_note_rounded,
+      'pdf' => Icons.picture_as_pdf_rounded,
+      _ => Icons.insert_drive_file_rounded,
+    };
+    return Container(
+      padding: const EdgeInsets.fromLTRB(10, 8, 4, 8),
+      decoration: BoxDecoration(
+        color: isMe
+            ? Colors.white.withValues(alpha: 0.18)
+            : scheme.primary.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon,
+              size: 28,
+              color: isMe ? Colors.white70 : scheme.primary),
+          const SizedBox(width: 10),
+          Flexible(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  info.fileName,
+                  style: TextStyle(
+                    color: textColor,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                Text(
+                  info.formattedSize,
+                  style: TextStyle(
+                    color: textColor.withValues(alpha: 0.65),
+                    fontSize: 11,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 4),
+          if (isDownloadingAttachment)
+            SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: isMe ? Colors.white : scheme.primary,
+              ),
+            )
+          else if (onDownload != null)
+            IconButton(
+              onPressed: onDownload,
+              icon: Icon(
+                Icons.download_rounded,
+                color: isMe ? Colors.white : scheme.primary,
+                size: 22,
+              ),
+              padding: EdgeInsets.zero,
+              constraints:
+                  const BoxConstraints(minWidth: 32, minHeight: 32),
+            ),
+        ],
+      ),
+    );
+  }
 
   // Detect reply format: '> SenderName: snippet\n\nActual text'
   bool get _isReply =>
@@ -1145,10 +1373,17 @@ class _MessageBubble extends StatelessWidget {
       );
     }
 
+    final hasText = displayContent.isNotEmpty;
+
     final bubbleContent = Column(
       crossAxisAlignment:
           isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
       children: [
+        // Attachment card (shown above text / reply quote).
+        if (attachmentInfo != null) ...[
+          _buildAttachmentCard(attachmentInfo!, textColor, scheme),
+          if (hasText || _isReply) const SizedBox(height: 6),
+        ],
         if (_isReply)
           Container(
             margin: const EdgeInsets.only(bottom: 8),
@@ -1191,10 +1426,11 @@ class _MessageBubble extends StatelessWidget {
               ],
             ),
           ),
-        Text(
-          _isReply ? _mainText : displayContent,
-          style: TextStyle(color: textColor, fontSize: 16),
-        ),
+        if (hasText)
+          Text(
+            _isReply ? _mainText : displayContent,
+            style: TextStyle(color: textColor, fontSize: 16),
+          ),
         const SizedBox(height: 3),
         Row(
           mainAxisSize: MainAxisSize.min,
@@ -1272,11 +1508,13 @@ class _MessageInput extends StatelessWidget {
   final TextEditingController controller;
   final bool sending;
   final VoidCallback onSend;
+  final VoidCallback? onAttach;
 
   const _MessageInput({
     required this.controller,
     required this.sending,
     required this.onSend,
+    this.onAttach,
   });
 
   @override
@@ -1285,9 +1523,19 @@ class _MessageInput extends StatelessWidget {
 
     return SafeArea(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+        padding: const EdgeInsets.fromLTRB(4, 6, 8, 6),
         child: Row(
           children: [
+            IconButton(
+              onPressed: sending ? null : onAttach,
+              icon: Icon(
+                Icons.attach_file_rounded,
+                color: sending
+                    ? scheme.onSurfaceVariant.withValues(alpha: 0.4)
+                    : scheme.onSurfaceVariant,
+              ),
+              tooltip: 'Attach file',
+            ),
             Expanded(
               child: TextField(
                 controller: controller,
@@ -1334,6 +1582,56 @@ class _MessageInput extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+// ─── Pending attachment bar ───────────────────────────────────────────────────
+
+class _PendingAttachmentBar extends StatelessWidget {
+  final String fileName;
+  final VoidCallback onRemove;
+
+  const _PendingAttachmentBar({
+    required this.fileName,
+    required this.onRemove,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 8, 4, 8),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        border: Border(
+          top: BorderSide(
+            color: scheme.outline.withValues(alpha: 0.25),
+            width: 1,
+          ),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.attach_file_rounded, size: 18, color: scheme.primary),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              fileName,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: scheme.onSurface, fontSize: 14),
+            ),
+          ),
+          IconButton(
+            onPressed: onRemove,
+            icon: Icon(Icons.close_rounded,
+                size: 18, color: scheme.onSurfaceVariant),
+            padding: EdgeInsets.zero,
+            constraints:
+                const BoxConstraints(minWidth: 36, minHeight: 36),
+          ),
+        ],
       ),
     );
   }
