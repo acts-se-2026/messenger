@@ -25,8 +25,10 @@ public class AuthController : ControllerBase
     [HttpPost("register")]
     public async Task<ActionResult<AuthResponse>> Register(RegisterRequest request)
     {
-        if (string.IsNullOrWhiteSpace(request.Username) ||
-            string.IsNullOrWhiteSpace(request.Email) ||
+        var username = request.Username.Trim();
+        var email = request.Email.Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(username) ||
+            string.IsNullOrWhiteSpace(email) ||
             string.IsNullOrWhiteSpace(request.Password))
         {
             return BadRequest("Username, email, and password are all required.");
@@ -35,13 +37,13 @@ public class AuthController : ControllerBase
         if (request.Password.Length < 8)
             return BadRequest("Password must be at least 8 characters.");
 
-        if (await _db.Users.AnyAsync(u => u.Email == request.Email))
+        if (await _db.Users.AnyAsync(u => u.Email == email))
             return Conflict("An account with that email already exists.");
 
-        if (await _db.Users.AnyAsync(u => u.Username == request.Username))
+        if (await _db.Users.AnyAsync(u => u.Username == username))
             return Conflict("That username is already taken.");
 
-        var user = new User { Username = request.Username, Email = request.Email };
+        var user = new User { Username = username, Email = email };
         user.PasswordHash = _passwordHasher.HashPassword(user, request.Password);
 
         _db.Users.Add(user);
@@ -54,7 +56,8 @@ public class AuthController : ControllerBase
     [HttpPost("login")]
     public async Task<ActionResult<AuthResponse>> Login(LoginRequest request)
     {
-        var user = await _db.Users.SingleOrDefaultAsync(u => u.Email == request.Email);
+        var normalizedEmail = request.Email.Trim().ToLowerInvariant();
+        var user = await _db.Users.SingleOrDefaultAsync(u => u.Email == normalizedEmail);
 
         if (user is null)
             return Unauthorized("Invalid email or password.");
@@ -63,6 +66,7 @@ public class AuthController : ControllerBase
             user,
             user.PasswordHash,
             request.Password);
+
 
         // var result = user.PasswordHash == request.Password;
 
@@ -81,18 +85,86 @@ public class AuthController : ControllerBase
 
     [Authorize]
     [HttpDelete("delete-account")]
-    public async Task<IActionResult> DeleteAccount()
+    public async Task<IActionResult> DeleteAccount(
+        CancellationToken cancellationToken)
     {
         var userIdClaim = User.FindFirstValue(ClaimTypes.NameIdentifier);
+
         if (userIdClaim is null || !Guid.TryParse(userIdClaim, out var userId))
+        {
             return Unauthorized();
+        }
 
-        var user = await _db.Users.FindAsync(userId);
-        if (user is null)
+        await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
+
+        var user = await _db.Users
+            .SingleOrDefaultAsync(
+                u => u.Id == userId,
+                cancellationToken
+            );
+
+        if (user is null || user.IsDeleted)
+        {
             return NotFound("Account not found.");
+        }
 
-        _db.Users.Remove(user);
-        await _db.SaveChangesAsync();
+        var memberships = await _db.ChatUsers
+            .Where(cu => cu.UserId == userId)
+            .ToListAsync(cancellationToken);
+
+        var affectedChatIds = memberships
+            .Select(cu => cu.ChatId)
+            .Distinct()
+            .ToList();
+
+        _db.ChatUsers.RemoveRange(memberships);
+
+        var recipientEnvelopes = await _db.MessageKeyEnvelopes
+            .Where(e => e.RecipientUserId == userId)
+            .ToListAsync(cancellationToken);
+
+        _db.MessageKeyEnvelopes.RemoveRange(recipientEnvelopes);
+
+        var cryptoProfile = await _db.UserCryptoProfiles
+            .SingleOrDefaultAsync(
+                profile => profile.UserId == userId,
+                cancellationToken
+            );
+
+        if (cryptoProfile is not null)
+        {
+            cryptoProfile.EncryptedBackupJson = string.Empty;
+            cryptoProfile.UpdatedAt = DateTime.UtcNow;
+        }
+
+        var deletedIdentifier = user.Id.ToString("N");
+
+        user.Username = $"Deleted-{deletedIdentifier}";
+        user.Email = $"deleted-{deletedIdentifier}@invalid.local";
+
+        user.PasswordHash = _passwordHasher.HashPassword(
+            user,
+            Guid.NewGuid().ToString("N") +
+            Guid.NewGuid().ToString("N")
+        );
+
+        user.IsDeleted = true;
+        user.DeletedAt = DateTime.UtcNow;
+
+        user.TokenVersion++;
+
+        await _db.SaveChangesAsync(cancellationToken);
+
+        var emptyChats = await _db.Chats
+            .Where(chat =>
+                affectedChatIds.Contains(chat.Id) &&
+                !chat.ChatUsers.Any())
+            .ToListAsync(cancellationToken);
+
+        _db.Chats.RemoveRange(emptyChats);
+
+        await _db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
 
         return NoContent();
     }
