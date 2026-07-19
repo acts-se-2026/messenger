@@ -20,7 +20,7 @@ public class Message
 
     public int SenderKeyVersion { get; set; }
 
-    public long Seq { get; set; }
+    public long Seq { get; set; } = 1;
 
     public int ProtocolVersion { get; set; } = 1;
 
