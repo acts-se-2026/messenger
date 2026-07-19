@@ -112,4 +112,20 @@ class AttachmentService {
       return null;
     }
   }
+
+  // Fetches the attachment's raw bytes via a fresh presigned URL, so the file
+  // can be written to local storage instead of handed off to a browser.
+  // Throws on failure so the caller can surface a real reason.
+  Future<Uint8List> downloadBytes(String id) async {
+    final url = await getDownloadUrl(id);
+    if (url == null) {
+      throw Exception('Could not get a download link for this attachment.');
+    }
+    final response =
+        await http.get(Uri.parse(url)).timeout(const Duration(minutes: 5));
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception('Download failed (${response.statusCode})');
+    }
+    return response.bodyBytes;
+  }
 }

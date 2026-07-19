@@ -33,6 +33,7 @@ public class UserController : ControllerBase
     public async Task<ActionResult<List<UserDto>>> GetUsers()
     {
         var users = await _db.Users
+            .Where(u => u.IsDeleted == false)
             .Select(user => new UserDto(
                 user.Id,
                 user.Username
