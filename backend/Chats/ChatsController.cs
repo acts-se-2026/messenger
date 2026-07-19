@@ -177,11 +177,11 @@ public class ChatsController : ControllerBase
 
                 HistoryShareMode.Last50 =>
                     Math.Max(
-                        1,
+                        0,
                         chat.NextMessageSeq - 50
                     ),
 
-                HistoryShareMode.AllAvailable => 1,
+                HistoryShareMode.AllAvailable => 0,
 
                 _ => throw new ArgumentOutOfRangeException()
             };
