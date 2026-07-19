@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'package:open_filex/open_filex.dart';
 import 'package:uuid/uuid.dart';
 import '../crypto/crypto_profile.dart';
 import '../crypto/e2ee_service.dart';
@@ -10,6 +10,7 @@ import '../models/attachment_model.dart';
 import '../models/chat_model.dart';
 import '../models/encrypted_message_model.dart';
 import '../services/attachment_service.dart';
+import '../services/attachment_store.dart';
 import '../services/chat_service.dart';
 import '../services/http_service.dart';
 import '../services/key_service.dart';
@@ -26,7 +27,7 @@ class ChatScreen extends StatefulWidget {
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
-class _ChatScreenState extends State<ChatScreen> {
+class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final _msgController = TextEditingController();
   final _scrollController = ScrollController();
   List<MessageModel> _messages = [];
@@ -39,12 +40,13 @@ class _ChatScreenState extends State<ChatScreen> {
   final Map<String, String> _decryptedContent = {};
   // Original EncryptedMessageModel per messageId — needed to extract AES key for edits.
   final Map<String, EncryptedMessageModel> _encryptedModels = {};
-  // messageIds marked deleted locally (optimistic UI before SignalR confirms)
-  final Set<String> _localDeletes = {};
+  // messageIds known to be deleted — from the server on load, from a SignalR
+  // event, or set optimistically by this device before the server confirms.
+  // Single source of truth for deletion, so no decrypted text can impersonate
+  // a deleted message.
+  final Set<String> _deletedMessages = {};
   // messageIds the server has confirmed as edited
   final Set<String> _editedMessages = {};
-
-  static const _deletedSentinel = '__deleted__';
 
   // Reply / edit overlay state
   MessageModel? _replyingTo;
@@ -59,6 +61,7 @@ class _ChatScreenState extends State<ChatScreen> {
   StreamSubscription<UserRemovedEvent>? _userRemovedSub;
   StreamSubscription<String>? _chatDeletedSub;
   StreamSubscription<EncryptedHistoryAvailableEvent>? _historyAvailableSub;
+  StreamSubscription<void>? _reconnectedSub;
   PlatformFile? _pendingAttachment;
   final Set<String> _downloadingAttachments = {};
 
@@ -187,14 +190,13 @@ class _ChatScreenState extends State<ChatScreen> {
   Future<void> _handleIncomingEncryptedMessage(
       EncryptedMessageModel msg) async {
     if (_messages.any((m) => m.messageId == msg.messageId)) return;
-    if (_localDeletes.contains(msg.messageId)) return;
 
     _encryptedModels[msg.messageId] = msg;
 
     if (msg.isDeleted) {
       setState(() {
         _messages.add(msg.toMessageModel());
-        _decryptedContent[msg.messageId] = _deletedSentinel;
+        _deletedMessages.add(msg.messageId);
       });
       _scrollToBottom();
       return;
@@ -217,6 +219,13 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+
+    // The socket can drop while this screen is open (backgrounding, network
+    // blip). Re-fetch on reconnect so messages sent meanwhile still appear.
+    _reconnectedSub = SignalRService.instance.onReconnected.listen((_) {
+      if (mounted) _loadMessages();
+    });
 
     _msgSub = SignalRService.instance.onMessage.listen((msg) {
       if (msg.chatId != widget.chat.id || !mounted) return;
@@ -247,10 +256,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _encryptedMsgDeletedSub =
         SignalRService.instance.onEncryptedMessageDeleted.listen((event) {
       if (event.chatId != widget.chat.id || !mounted) return;
-      setState(() {
-        _decryptedContent[event.messageId] = _deletedSentinel;
-        _localDeletes.add(event.messageId);
-      });
+      setState(() => _deletedMessages.add(event.messageId));
     });
 
     _userAddedSub = SignalRService.instance.onUserAdded.listen((event) {
@@ -291,6 +297,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _msgSub?.cancel();
     _encryptedMsgSub?.cancel();
     _encryptedMsgEditedSub?.cancel();
@@ -299,9 +306,19 @@ class _ChatScreenState extends State<ChatScreen> {
     _userRemovedSub?.cancel();
     _chatDeletedSub?.cancel();
     _historyAvailableSub?.cancel();
+    _reconnectedSub?.cancel();
     _msgController.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    // Android/iOS suspend the socket while backgrounded; reconnect eagerly
+    // rather than waiting out the backoff, then pull anything missed.
+    SignalRService.instance.ensureConnected();
+    _loadMessages();
   }
 
 
@@ -350,6 +367,7 @@ class _ChatScreenState extends State<ChatScreen> {
       final decryptedContent = <String, String>{};
       final encModels = <String, EncryptedMessageModel>{};
       final editedIds = <String>{};
+      final deletedIds = <String>{};
 
       final visibleEncMsgs = <EncryptedMessageModel>[];
 
@@ -357,7 +375,7 @@ class _ChatScreenState extends State<ChatScreen> {
         encModels[em.messageId] = em;
         if (em.isDeleted) {
           // Show a placeholder bubble — don't attempt to decrypt.
-          decryptedContent[em.messageId] = _deletedSentinel;
+          deletedIds.add(em.messageId);
           visibleEncMsgs.add(em);
           continue;
         }
@@ -396,9 +414,13 @@ class _ChatScreenState extends State<ChatScreen> {
         _decryptedContent.addAll(decryptedContent);
         _encryptedModels.addAll(encModels);
         _editedMessages.addAll(editedIds);
+        // Union, never assignment: an optimistic local delete whose SignalR
+        // confirmation hasn't landed yet must survive a reload.
+        _deletedMessages.addAll(deletedIds);
         _loading = false;
       });
       _scrollToBottom();
+      _refreshDownloadedAttachments();
     } catch (_) {
       if (mounted) setState(() => _loading = false);
     }
@@ -439,14 +461,15 @@ class _ChatScreenState extends State<ChatScreen> {
   // ─── Reply / Edit / Delete actions ───────────────────────────────────────────
 
   String _displayTextFor(MessageModel msg) {
-    final content = _decryptedContent[msg.messageId];
-    if (content == _deletedSentinel) return '🗑 This message was deleted';
-    return content ?? (msg.content.isEmpty ? '' : msg.content);
+    // The bubble renders the "restricted" icon alongside this text, so no
+    // emoji belongs in the string itself.
+    if (_isDeletedMsg(msg)) return kDeletedMessageText;
+    return _decryptedContent[msg.messageId] ??
+        (msg.content.isEmpty ? '' : msg.content);
   }
 
   bool _isDeletedMsg(MessageModel msg) =>
-      _decryptedContent[msg.messageId] == _deletedSentinel ||
-      _localDeletes.contains(msg.messageId);
+      _deletedMessages.contains(msg.messageId) || msg.isDeleted;
 
   void _startReply(MessageModel msg) {
     var preview = _displayTextFor(msg);
@@ -510,22 +533,15 @@ class _ChatScreenState extends State<ChatScreen> {
     ).then((confirmed) async {
       if (confirmed != true || !mounted) return;
       final id = msg.messageId;
-      final prev = _decryptedContent[id];
-      // Optimistic UI: mark as deleted immediately.
-      setState(() {
-        _decryptedContent[id] = _deletedSentinel;
-        _localDeletes.add(id);
-      });
+      // Optimistic UI: mark as deleted immediately (Issue 3 — no refresh).
+      setState(() => _deletedMessages.add(id));
+
       final status =
           await ChatService.instance.deleteEncryptedMessage(widget.chat.id, id);
       final ok = status >= 200 && status < 300;
       if (!ok && mounted) {
-        // Revert on failure.
-        setState(() {
-          if (prev != null) { _decryptedContent[id] = prev; }
-          else { _decryptedContent.remove(id); }
-          _localDeletes.remove(id);
-        });
+        // Revert — the plaintext is still in _decryptedContent, untouched.
+        setState(() => _deletedMessages.remove(id));
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Could not delete message (HTTP $status).')));
       }
@@ -687,26 +703,63 @@ class _ChatScreenState extends State<ChatScreen> {
     setState(() => _pendingAttachment = file);
   }
 
-  Future<void> _downloadAttachment(String id) async {
-    if (_downloadingAttachments.contains(id)) return;
-    setState(() => _downloadingAttachments.add(id));
+  // Resolves which attachments in the current message list already exist on
+  // disk, so the bubble can show "Open" rather than a download button.
+  Future<void> _refreshDownloadedAttachments() async {
+    final attachments = <({String id, String fileName})>[];
+    for (final msg in _messages) {
+      final att = AttachmentInfo.fromPlaintext(_displayTextFor(msg));
+      if (att != null) attachments.add((id: att.id, fileName: att.fileName));
+    }
+    if (attachments.isEmpty) return;
+    await AttachmentStore.instance.warmCache(attachments);
+    if (mounted) setState(() {});
+  }
+
+  // Downloads the attachment's bytes and writes them to app storage. Once this
+  // succeeds the file persists across restarts and the button becomes "Open".
+  Future<void> _downloadAttachment(AttachmentInfo info) async {
+    if (_downloadingAttachments.contains(info.id)) return;
+    setState(() => _downloadingAttachments.add(info.id));
     try {
-      final url = await AttachmentService.instance.getDownloadUrl(id);
+      final bytes = await AttachmentService.instance.downloadBytes(info.id);
+      await AttachmentStore.instance.save(info.id, info.fileName, bytes);
       if (!mounted) return;
-      if (url != null) {
-        await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
-      } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not get download link.')));
-      }
-    } catch (_) {
+      setState(() {});
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Saved ${info.fileName}'),
+          action: SnackBarAction(
+            label: 'Open',
+            onPressed: () => _openAttachment(info),
+          ),
+        ),
+      );
+    } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Download failed.')));
+            SnackBar(content: Text('Download failed: $e')));
       }
     } finally {
-      if (mounted) setState(() => _downloadingAttachments.remove(id));
+      if (mounted) setState(() => _downloadingAttachments.remove(info.id));
     }
+  }
+
+  Future<void> _openAttachment(AttachmentInfo info) async {
+    final path =
+        await AttachmentStore.instance.localPath(info.id, info.fileName);
+    if (!mounted) return;
+    if (path == null) {
+      // File vanished (cleared storage, manual delete) — offer it again.
+      setState(() {});
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('File is no longer on this device.')));
+      return;
+    }
+    final result = await OpenFilex.open(path);
+    if (!mounted || result.type == ResultType.done) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not open file: ${result.message}')));
   }
 
   static String _mimeFromExtension(String fileName) {
@@ -824,14 +877,17 @@ class _ChatScreenState extends State<ChatScreen> {
 
     _isDeleting = true;
     try {
-      final success = await ChatService.instance.deleteChat(widget.chat.id);
+      final status = await ChatService.instance.deleteChat(widget.chat.id);
       if (!mounted) return;
-      if (success) {
+      if (status == 204) {
         Navigator.pop(context, 'deleted');
       } else {
         _isDeleting = false;
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not delete chat.')),
+          SnackBar(
+            content: Text(describeChatDeleteFailure(status)),
+            duration: const Duration(seconds: 6),
+          ),
         );
       }
     } on ConnectionException {
@@ -971,9 +1027,14 @@ class _ChatScreenState extends State<ChatScreen> {
                             attachmentInfo: att,
                             isDownloadingAttachment: att != null &&
                                 _downloadingAttachments.contains(att.id),
+                            isAttachmentDownloaded: att != null &&
+                                AttachmentStore.instance.cachedPath(att.id) !=
+                                    null,
                             onDownload: att != null
-                                ? () => _downloadAttachment(att.id)
+                                ? () => _downloadAttachment(att)
                                 : null,
+                            onOpenAttachment:
+                                att != null ? () => _openAttachment(att) : null,
                             onOptions: isDeleted ? null : () => _showMessageOptions(msg),
                             onDoubleTap: isDeleted ? null : () => _startReply(msg),
                           );
@@ -1198,7 +1259,9 @@ class _MessageBubble extends StatelessWidget {
   final String displayContent;
   final AttachmentInfo? attachmentInfo;
   final bool isDownloadingAttachment;
+  final bool isAttachmentDownloaded;
   final VoidCallback? onDownload;
+  final VoidCallback? onOpenAttachment;
   final VoidCallback? onOptions;
   final VoidCallback? onDoubleTap;
 
@@ -1211,7 +1274,9 @@ class _MessageBubble extends StatelessWidget {
     this.senderName,
     this.attachmentInfo,
     this.isDownloadingAttachment = false,
+    this.isAttachmentDownloaded = false,
     this.onDownload,
+    this.onOpenAttachment,
     this.onOptions,
     this.onDoubleTap,
   });
@@ -1228,69 +1293,97 @@ class _MessageBubble extends StatelessWidget {
       'pdf' => Icons.picture_as_pdf_rounded,
       _ => Icons.insert_drive_file_rounded,
     };
-    return Container(
-      padding: const EdgeInsets.fromLTRB(10, 8, 4, 8),
-      decoration: BoxDecoration(
-        color: isMe
-            ? Colors.white.withValues(alpha: 0.18)
-            : scheme.primary.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon,
-              size: 28,
-              color: isMe ? Colors.white70 : scheme.primary),
-          const SizedBox(width: 10),
-          Flexible(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  info.fileName,
-                  style: TextStyle(
-                    color: textColor,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
+    final accent = isMe ? Colors.white : scheme.primary;
+
+    return InkWell(
+      // Once saved, tapping the card opens the file.
+      onTap: isAttachmentDownloaded ? onOpenAttachment : null,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(10, 8, 4, 8),
+        decoration: BoxDecoration(
+          color: isMe
+              ? Colors.white.withValues(alpha: 0.18)
+              : scheme.primary.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon,
+                size: 28,
+                color: isMe ? Colors.white70 : scheme.primary),
+            const SizedBox(width: 10),
+            Flexible(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    info.fileName,
+                    style: TextStyle(
+                      color: textColor,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                Text(
-                  info.formattedSize,
-                  style: TextStyle(
-                    color: textColor.withValues(alpha: 0.65),
-                    fontSize: 11,
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        info.formattedSize,
+                        style: TextStyle(
+                          color: textColor.withValues(alpha: 0.65),
+                          fontSize: 11,
+                        ),
+                      ),
+                      if (isAttachmentDownloaded) ...[
+                        Text(
+                          ' · Saved',
+                          style: TextStyle(
+                            color: textColor.withValues(alpha: 0.65),
+                            fontSize: 11,
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 4),
+            if (isDownloadingAttachment)
+              SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: accent,
                 ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 4),
-          if (isDownloadingAttachment)
-            SizedBox(
-              width: 20,
-              height: 20,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                color: isMe ? Colors.white : scheme.primary,
+              )
+            // Downloaded: the download affordance is replaced by "open".
+            else if (isAttachmentDownloaded)
+              IconButton(
+                onPressed: onOpenAttachment,
+                tooltip: 'Open file',
+                icon: Icon(Icons.folder_open_rounded, color: accent, size: 22),
+                padding: EdgeInsets.zero,
+                constraints:
+                    const BoxConstraints(minWidth: 32, minHeight: 32),
+              )
+            else if (onDownload != null)
+              IconButton(
+                onPressed: onDownload,
+                tooltip: 'Download',
+                icon: Icon(Icons.download_rounded, color: accent, size: 22),
+                padding: EdgeInsets.zero,
+                constraints:
+                    const BoxConstraints(minWidth: 32, minHeight: 32),
               ),
-            )
-          else if (onDownload != null)
-            IconButton(
-              onPressed: onDownload,
-              icon: Icon(
-                Icons.download_rounded,
-                color: isMe ? Colors.white : scheme.primary,
-                size: 22,
-              ),
-              padding: EdgeInsets.zero,
-              constraints:
-                  const BoxConstraints(minWidth: 32, minHeight: 32),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }

@@ -6,6 +6,19 @@ import '../models/chat_model.dart';
 import '../models/encrypted_message_model.dart';
 import 'http_service.dart';
 
+/// Turns a failed chat-delete status into something a user can act on.
+/// A 500 is almost always the attachment foreign-key problem documented in
+/// `backend_issues/delete-fails-foreign-key-constraints.md`.
+String describeChatDeleteFailure(int status) {
+  if (status == 0) return 'Could not delete — no response from the server.';
+  if (status == 404) return 'This conversation no longer exists.';
+  if (status >= 500) {
+    return 'Could not delete — the server rejected it '
+        '(conversations containing attachments cannot currently be deleted).';
+  }
+  return 'Could not delete conversation (HTTP $status).';
+}
+
 class ChatService {
   static final ChatService instance = ChatService._();
   ChatService._();
@@ -110,17 +123,22 @@ class ChatService {
     return false;
   }
 
-  Future<bool> deleteChat(String chatId) async {
+  /// Deletes a chat for every participant. Returns the HTTP status code.
+  ///
+  /// Note: the server returns 500 when the chat holds an attachment, because
+  /// `FK_Attachments_Messages_MessageId` has no cascade rule. See
+  /// `backend_issues/delete-fails-foreign-key-constraints.md`.
+  Future<int> deleteChat(String chatId) async {
     try {
       final response = await _http.delete(
         '/api/chats/$chatId',
         headers: await _authHeader(),
       );
-      return response.statusCode == 204;
+      return response.statusCode;
     } on ConnectionException {
       rethrow;
     } catch (_) {}
-    return false;
+    return 0;
   }
 
   /// POST /api/crypto/me — registers public keys.
@@ -248,11 +266,15 @@ class ChatService {
 
   /// GET /api/chats/{chatId}/messages/encrypted?after={after}
   /// Default after=-1 so Seq > -1 returns ALL messages including seq=0.
+  ///
+  /// The server caps [limit] at 200 and returns the LOWEST seqs first, so a
+  /// single call only ever sees the oldest page. Use [getAllEncryptedMessages]
+  /// when the complete history matters.
   Future<List<EncryptedMessageModel>> getEncryptedMessages(
-      String chatId, {int after = -1}) async {
+      String chatId, {int after = -1, int limit = 200}) async {
     try {
       final response = await _http.get(
-        '/api/chats/$chatId/messages/encrypted?after=$after',
+        '/api/chats/$chatId/messages/encrypted?after=$after&limit=$limit',
         null,
         await _authHeader(),
       );
@@ -265,5 +287,29 @@ class ChatService {
       }
     } catch (_) {}
     return [];
+  }
+
+  /// Pages through the entire encrypted history for [chatId], ascending by seq.
+  ///
+  /// Without this, history sharing and chat loading silently saw only the
+  /// oldest 100 messages, because the endpoint pages from the bottom.
+  Future<List<EncryptedMessageModel>> getAllEncryptedMessages(
+      String chatId) async {
+    const pageSize = 200;
+    final all = <EncryptedMessageModel>[];
+    var after = -1;
+
+    // Bounded so a server that ignores `after` can't spin this forever.
+    for (var page = 0; page < 200; page++) {
+      final batch =
+          await getEncryptedMessages(chatId, after: after, limit: pageSize);
+      if (batch.isEmpty) break;
+      all.addAll(batch);
+      final lastSeq = batch.last.seq;
+      if (lastSeq <= after) break; // no forward progress — stop
+      after = lastSeq;
+      if (batch.length < pageSize) break;
+    }
+    return all;
   }
 }

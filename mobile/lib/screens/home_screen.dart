@@ -214,12 +214,14 @@ class _NewChatDialogState extends State<_NewChatDialog> {
 class _ChatTile extends StatelessWidget {
   final ChatModel chat;
   final String myUserId;
+  final bool isDeleted;
   final VoidCallback onTap;
 
   const _ChatTile({
     required this.chat,
     required this.myUserId,
     required this.onTap,
+    this.isDeleted = false,
   });
 
   String _formatTime(DateTime t) {
@@ -251,6 +253,20 @@ class _ChatTile extends StatelessWidget {
       subtitle: last != null
           ? Builder(builder: (ctx) {
               final raw = last.content;
+              // Deleted wins over every other state, including "still
+              // encrypted" — otherwise a deleted message shows as
+              // "🔒 Encrypted message" until the next decrypt completes.
+              if (isDeleted || last.isDeleted) {
+                return Text(
+                  kDeletedMessagePreview,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Colors.grey[600],
+                    fontStyle: FontStyle.italic,
+                  ),
+                );
+              }
               final isEncrypted = raw.isEmpty || raw.startsWith('{');
               final preview = isEncrypted ? '🔒 Encrypted message' : raw;
               final label = last.senderId == myUserId ? 'You: $preview' : preview;
@@ -290,6 +306,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String? _error;
   String _query = '';
   String _myUserId = '';
+  String _myUsername = '';
+
+  // messageIds known to be deleted, so the preview keeps saying so across
+  // refreshes that would otherwise overwrite it with server data.
+  final Set<String> _deletedMessageIds = {};
 
   final _searchController = TextEditingController();
   StreamSubscription<ChatModel>? _chatSub;
@@ -298,6 +319,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   StreamSubscription<UserAddedEvent>? _userAddedSub;
   StreamSubscription<UserRemovedEvent>? _userRemovedSub;
   StreamSubscription<String>? _chatDeletedSub;
+  StreamSubscription<EncryptedMessageDeletedEvent>? _msgDeletedSub;
+  StreamSubscription<void>? _reconnectedSub;
 
   @override
   void initState() {
@@ -315,13 +338,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _userAddedSub?.cancel();
     _userRemovedSub?.cancel();
     _chatDeletedSub?.cancel();
+    _msgDeletedSub?.cancel();
+    _reconnectedSub?.cancel();
     _searchController.dispose();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _silentRefresh();
+    if (state != AppLifecycleState.resumed) return;
+    // The socket is suspended while backgrounded — bring it back before
+    // refreshing, otherwise live updates stay dead for this session.
+    SignalRService.instance.ensureConnected();
+    _silentRefresh();
   }
 
   // Fetches fresh chat data and merges it into _chats in-place, so open
@@ -342,26 +371,45 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         }
       }
 
+      // Chats whose last message actually changed and so needs decrypting.
+      final needsDecrypt = <ChatModel>[];
+
       setState(() {
         for (final fresh in freshChats) {
           final idx = _chats.indexWhere((c) => c.id == fresh.id);
           if (idx == -1) {
             // Chat this user was added to while we weren't subscribed
             _chats.insert(0, fresh);
+            if (fresh.lastMessage?.content.isEmpty == true) {
+              needsDecrypt.add(fresh);
+            }
           } else {
             // Update in-place — ChatScreen/GroupInfoScreen share these objects
             _chats[idx].chatters
               ..clear()
               ..addAll(fresh.chatters);
             if (fresh.isGroupChat) _chats[idx].isGroupChat = true;
-            if (fresh.lastMessage != null) {
-              _chats[idx].lastMessage = fresh.lastMessage;
+
+            // Only overwrite the preview when it's a genuinely different
+            // message. The server sends encrypted messages with empty content,
+            // so blindly assigning would wipe an already-decrypted preview —
+            // and revive a deleted one — on every refresh.
+            final freshLast = fresh.lastMessage;
+            final currentLast = _chats[idx].lastMessage;
+            if (freshLast != null &&
+                freshLast.messageId != currentLast?.messageId) {
+              _chats[idx].lastMessage = freshLast;
+              if (freshLast.content.isEmpty) needsDecrypt.add(_chats[idx]);
             }
           }
         }
         // Remove chats this user no longer belongs to
         _chats.removeWhere((c) => !freshChats.any((f) => f.id == c.id));
       });
+
+      for (final chat in needsDecrypt) {
+        _decryptLastMessage(chat);
+      }
     } catch (_) {}
   }
 
@@ -391,6 +439,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _init() async {
     final prefs = await SharedPreferences.getInstance();
     _myUserId = prefs.getString('userId') ?? '';
+    final username = prefs.getString('username') ?? '';
+    if (mounted && username.isNotEmpty) {
+      setState(() => _myUsername = username);
+    }
 
     // Bind the singleton to this user's ID so each account gets its own keys.
     KeyService.instance.setCurrentUser(_myUserId);
@@ -464,6 +516,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _chatDeletedSub = SignalRService.instance.onChatDeleted.listen((chatId) {
       if (!mounted) return;
       setState(() => _chats.removeWhere((c) => c.id == chatId));
+    });
+
+    // Keeps the conversation list in step with deletions made anywhere —
+    // this device or another participant's — with no refresh needed.
+    _msgDeletedSub =
+        SignalRService.instance.onEncryptedMessageDeleted.listen((event) {
+      if (!mounted) return;
+      setState(() {
+        _deletedMessageIds.add(event.messageId);
+        final idx = _chats.indexWhere((c) => c.id == event.chatId);
+        if (idx == -1) return;
+        final last = _chats[idx].lastMessage;
+        if (last?.messageId != event.messageId) return;
+        _chats[idx].lastMessage = last!.asDeleted();
+      });
+    });
+
+    _reconnectedSub = SignalRService.instance.onReconnected.listen((_) {
+      if (mounted) _silentRefresh();
     });
 
     await _loadChats();
@@ -582,16 +653,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
     if (ok == true) {
       try {
-        final success = await AuthService().deleteAccount();
+        final status = await AuthService().deleteAccount();
         if (!mounted) return;
-        if (success) {
+        if (status == 204) {
           KeyService.instance.clearIdentity();
           _goToLogin();
         } else {
+          // 500 here means the server's Users foreign keys are `Restrict` and
+          // the account still has chat memberships/messages — a backend fix.
+          final detail = status >= 500
+              ? 'the server could not remove accounts that are still in a chat'
+              : 'server returned HTTP $status';
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-                content:
-                    Text('Could not delete account. Please try again.')),
+            SnackBar(
+              content: Text('Could not delete account — $detail.'),
+              duration: const Duration(seconds: 6),
+            ),
           );
         }
       } on ConnectionException {
@@ -644,6 +721,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         (e) => e.messageId == lastMsg.messageId,
         orElse: () => enc.last,
       );
+
+      // A deleted message has no payload left to decrypt — attempting it is
+      // what produced the "🔒 Encrypted message" preview for deleted messages.
+      if (target.isDeleted) {
+        if (!mounted) return;
+        setState(() {
+          _deletedMessageIds.add(target.messageId);
+          final idx = _chats.indexWhere((c) => c.id == chat.id);
+          if (idx != -1) {
+            _chats[idx].lastMessage = target.toMessageModel().asDeleted();
+          }
+        });
+        return;
+      }
+
       final identity = KeyService.instance.localIdentity ??
           await KeyService.instance.loadIdentity();
       if (identity == null || !mounted) return;
@@ -675,6 +767,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   // Decrypts a newly-arrived encrypted message and updates the preview.
   Future<void> _decryptAndUpdatePreview(EncryptedMessageModel em) async {
     try {
+      if (em.isDeleted) {
+        if (!mounted) return;
+        setState(() => _deletedMessageIds.add(em.messageId));
+        return;
+      }
       final identity = KeyService.instance.localIdentity ??
           await KeyService.instance.loadIdentity();
       if (identity == null || !mounted) return;
@@ -742,6 +839,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         itemBuilder: (ctx, i) => _ChatTile(
           chat: chats[i],
           myUserId: _myUserId,
+          isDeleted:
+              _deletedMessageIds.contains(chats[i].lastMessage?.messageId),
           onTap: () async {
             final chatId = chats[i].id;
             final result = await Navigator.push<String>(
@@ -767,7 +866,32 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Messenger'),
+        titleSpacing: 12,
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Image.asset(
+                'assets/messenger_app_logo.png',
+                width: 32,
+                height: 32,
+                fit: BoxFit.cover,
+                // Never let a missing/corrupt asset take down the home screen.
+                errorBuilder: (context, error, stack) =>
+                    const Icon(Icons.chat_bubble_rounded, size: 28),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Flexible(
+              child: Text(
+                _myUsername.isEmpty ? 'Messenger' : 'Hi, $_myUsername!',
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
         actions: [
           IconButton(
             tooltip: 'Logout',

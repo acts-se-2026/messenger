@@ -1,3 +1,9 @@
+/// Body text shown for a deleted message. The chat bubble pairs this with the
+/// "restricted" icon; [kDeletedMessagePreview] inlines the emoji for contexts
+/// that have no icon slot, such as the home-screen chat list.
+const String kDeletedMessageText = 'This message was deleted';
+const String kDeletedMessagePreview = '🚫 $kDeletedMessageText';
+
 class UserInfo {
   final String id;
   final String username;
@@ -16,6 +22,10 @@ class MessageModel {
   final String content;
   final DateTime createdAt;
 
+  /// Deleted-for-everyone. Tracked as a flag rather than a sentinel value in
+  /// [content], so no user-typed text can ever be mistaken for a deletion.
+  final bool isDeleted;
+
   const MessageModel({
     required this.messageId,
     required this.chatId,
@@ -23,6 +33,7 @@ class MessageModel {
     required this.seq,
     required this.content,
     required this.createdAt,
+    this.isDeleted = false,
   });
 
   factory MessageModel.fromJson(Map<String, dynamic> j) => MessageModel(
@@ -32,6 +43,19 @@ class MessageModel {
         seq: (j['seq'] as num).toInt(),
         content: (j['content'] as String?) ?? '',
         createdAt: DateTime.parse(j['createdAt'] as String).toLocal(),
+        isDeleted: j['isDeleted'] as bool? ?? false,
+      );
+
+  /// Returns a copy marked deleted, preserving identity and ordering and
+  /// dropping the plaintext.
+  MessageModel asDeleted() => MessageModel(
+        messageId: messageId,
+        chatId: chatId,
+        senderId: senderId,
+        seq: seq,
+        content: '',
+        createdAt: createdAt,
+        isDeleted: true,
       );
 }
 

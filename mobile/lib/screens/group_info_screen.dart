@@ -5,6 +5,7 @@ import '../crypto/e2ee_service.dart';
 import '../models/chat_model.dart';
 import '../services/chat_service.dart';
 import '../services/group_prefs.dart';
+import '../services/history_share_range.dart';
 import '../services/http_service.dart';
 import '../services/key_service.dart';
 import '../services/signalr_service.dart';
@@ -189,14 +190,17 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
 
     setState(() => _loading = true);
     try {
-      final success = await ChatService.instance.deleteChat(widget.chat.id);
+      final status = await ChatService.instance.deleteChat(widget.chat.id);
       if (!mounted) return;
-      if (success) {
+      if (status == 204) {
         Navigator.of(context).popUntil((r) => r.isFirst);
       } else {
         setState(() => _loading = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not delete group.')),
+          SnackBar(
+            content: Text(describeChatDeleteFailure(status)),
+            duration: const Duration(seconds: 6),
+          ),
         );
       }
     } on ConnectionException {
@@ -233,10 +237,13 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
     if (historyShareMode != 'None') {
       setState(() => _loading = true);
       try {
-        await _grantHistory(addedUser, historyShareMode);
+        final shared = await _grantHistory(addedUser, historyShareMode);
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Chat history shared.')));
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(shared == 0
+                ? 'No earlier messages could be shared.'
+                : 'Shared $shared message${shared == 1 ? '' : 's'} of history.'),
+          ));
         }
       } catch (e) {
         if (mounted) {
@@ -249,7 +256,21 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
     }
   }
 
-  Future<void> _grantHistory(UserInfo recipient, String historyShareMode) async {
+  /// Re-wraps the AES key of each past message so [recipient] can read it.
+  ///
+  /// The server (`GrantHistory`) rejects the WHOLE batch with 400 if any
+  /// message falls outside `[HistorySharedFromSeq, JoinedAtSeq)`, so the range
+  /// must be mirrored here exactly. Two server-side details drive this:
+  ///
+  ///  * `Chat.NextMessageSeq` starts at 0, so a chat's first message has
+  ///    seq 0 — but `AddUser` clamps the lower bound with `Math.Max(1, …)`.
+  ///    Sending seq 0 was what produced the 400 on every "All messages" share.
+  ///  * `JoinedAtSeq` is `NextMessageSeq` at the moment the member was added,
+  ///    i.e. one past the newest message that existed then.
+  ///
+  /// Returns how many messages were successfully shared.
+  Future<int> _grantHistory(
+      UserInfo recipient, String historyShareMode) async {
     final recipientProfile =
         await KeyService.instance.getCryptoProfile(recipient.id);
     if (recipientProfile == null) {
@@ -261,20 +282,27 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
     if (identity == null) throw Exception('Local identity unavailable');
 
     final messages =
-        await ChatService.instance.getEncryptedMessages(widget.chat.id);
+        await ChatService.instance.getAllEncryptedMessages(widget.chat.id);
+    if (messages.isEmpty) return 0;
 
-    // For Last50 only wrap the most-recent 50; AllAvailable wraps everything.
-    final toShare = historyShareMode == 'Last50' && messages.length > 50
-        ? messages.sublist(messages.length - 50)
-        : messages;
+    final range = HistoryShareRange.forMode(
+        historyShareMode, messages.map((m) => m.seq));
+    if (range == null) return 0;
 
-    const batchSize = 50;
+    final toShare = messages.where((m) => range.includes(m.seq)).toList();
+
+    var shared = 0;
+    const batchSize = 50; // server allows 1–100 per request
+
     for (int i = 0; i < toShare.length; i += batchSize) {
       final batch = toShare.sublist(i, min(i + batchSize, toShare.length));
       final envelopes = <Map<String, dynamic>>[];
 
       for (final em in batch) {
-        if (em.isDeleted || em.envelope == null) continue;
+        // Deleted messages keep their envelopes server-side (only the payload
+        // is wiped), so they can and should be shared: the recipient then sees
+        // "This message was deleted" instead of a gap in the conversation.
+        if (em.envelope == null) continue;
         try {
           final keyBytes = await E2eeService.instance.extractMessageKey(
             message: em,
@@ -301,7 +329,9 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
       if (status < 200 || status >= 300) {
         throw Exception('HTTP $status from history-envelopes endpoint');
       }
+      shared += envelopes.length;
     }
+    return shared;
   }
 
   @override

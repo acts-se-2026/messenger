@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show Random, min;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../config.dart';
@@ -43,6 +44,27 @@ class SignalRService {
   Completer<void>? _connectCompleter;
   bool _connected = false;
 
+  // Reconnect state. Without this the socket stays dead after the first drop
+  // and the client silently stops receiving messages until it is restarted.
+  bool _shouldReconnect = false;
+  int _reconnectAttempt = 0;
+  Timer? _reconnectTimer;
+  Timer? _keepAliveTimer;
+  final _random = Random();
+
+  // The server (SignalR default ClientTimeoutInterval) drops a connection that
+  // has sent nothing for 30s, so a purely passive client gets disconnected
+  // roughly every 30 seconds. Ping well inside that window.
+  static const _keepAliveInterval = Duration(seconds: 12);
+
+  bool get isConnected => _connected;
+
+  final _reconnectedController = StreamController<void>.broadcast();
+
+  /// Fires after the connection is re-established following a drop. Screens
+  /// listen to this to re-fetch anything that happened while they were offline.
+  Stream<void> get onReconnected => _reconnectedController.stream;
+
   final _messageController = StreamController<MessageModel>.broadcast();
   final _chatCreatedController = StreamController<ChatModel>.broadcast();
   final _userAddedController = StreamController<UserAddedEvent>.broadcast();
@@ -74,6 +96,7 @@ class SignalRService {
   static const _sep = '\x1e';
 
   Future<void> connect() async {
+    _shouldReconnect = true;
     if (_connected) return;
     if (_connectCompleter != null && !_connectCompleter!.isCompleted) {
       return _connectCompleter!.future;
@@ -85,9 +108,10 @@ class SignalRService {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString('token');
       if (token == null) {
-        _connectCompleter!.completeError(Exception('No auth token'));
+        // Logged out — don't keep retrying against a hub that will reject us.
+        _shouldReconnect = false;
         _connectCompleter = null;
-        return;
+        throw Exception('No auth token');
       }
 
       final uri = Uri.parse('${Config.wsBaseUrl}/hubs/chat?access_token=$token');
@@ -102,18 +126,25 @@ class SignalRService {
 
       _rawSend({'protocol': 'json', 'version': 1});
 
-      return _connectCompleter!.future.timeout(
+      return await _connectCompleter!.future.timeout(
         const Duration(seconds: 10),
         onTimeout: () {
-          _connectCompleter?.completeError(Exception('SignalR handshake timed out'));
-          disconnect();
+          // Tear down the half-open socket but keep auto-reconnect armed.
+          _teardownSocket();
+          _scheduleReconnect();
+          throw TimeoutException('SignalR handshake timed out');
         },
       );
     } catch (e) {
-      if (!(_connectCompleter?.isCompleted ?? true)) {
-        _connectCompleter!.completeError(e);
-      }
+      final completer = _connectCompleter;
       _connectCompleter = null;
+      if (completer != null && !completer.isCompleted) {
+        // The handshake future may have no listener left (e.g. the timeout path
+        // already threw); ignore() keeps this from becoming an unhandled error.
+        completer.future.ignore();
+        completer.completeError(e);
+      }
+      _scheduleReconnect();
       rethrow;
     }
   }
@@ -132,10 +163,15 @@ class SignalRService {
     final type = msg['type'];
 
     if (type == null) {
+      final wasReconnecting = _reconnectAttempt > 0;
       _connected = true;
+      _reconnectAttempt = 0;
+      _startKeepAlive();
       if (!(_connectCompleter?.isCompleted ?? true)) {
         _connectCompleter!.complete();
       }
+      // Let screens re-sync anything missed while the socket was down.
+      if (wasReconnecting) _reconnectedController.add(null);
       return;
     }
 
@@ -218,9 +254,61 @@ class SignalRService {
     _channel?.sink.add(jsonEncode(msg) + _sep);
   }
 
-  void _onDone() {
+  // Keeps the connection alive by sending SignalR ping frames. A client that
+  // only ever receives is disconnected by the server after ClientTimeoutInterval.
+  void _startKeepAlive() {
+    _keepAliveTimer?.cancel();
+    _keepAliveTimer = Timer.periodic(_keepAliveInterval, (_) {
+      if (!_connected) return;
+      try {
+        _rawSend({'type': 6});
+      } catch (_) {}
+    });
+  }
+
+  void _scheduleReconnect() {
+    if (!_shouldReconnect) return;
+    if (_reconnectTimer?.isActive ?? false) return;
+
+    // Exponential backoff capped at 30s, with jitter so many clients coming
+    // back after a server restart don't retry in lockstep.
+    final base = min(30, 1 << min(_reconnectAttempt, 5));
+    final delay = Duration(
+      milliseconds: (base * 1000) + _random.nextInt(1000),
+    );
+    _reconnectAttempt++;
+
+    _reconnectTimer = Timer(delay, () async {
+      if (!_shouldReconnect || _connected) return;
+      try {
+        await connect();
+      } catch (_) {
+        _scheduleReconnect();
+      }
+    });
+  }
+
+  void _teardownSocket() {
+    _keepAliveTimer?.cancel();
+    _keepAliveTimer = null;
+    _subscription?.cancel();
+    _subscription = null;
+    try {
+      _channel?.sink.close();
+    } catch (_) {}
+    _channel = null;
     _connected = false;
     _connectCompleter = null;
+    // In-flight invocations can never complete on a dead socket.
+    for (final c in _pending.values) {
+      if (!c.isCompleted) c.completeError(Exception('Disconnected'));
+    }
+    _pending.clear();
+  }
+
+  void _onDone() {
+    _teardownSocket();
+    _scheduleReconnect();
   }
 
   void _onError(Object error) {
@@ -228,7 +316,8 @@ class SignalRService {
     if (!(_connectCompleter?.isCompleted ?? true)) {
       _connectCompleter!.completeError(error);
     }
-    _connectCompleter = null;
+    _teardownSocket();
+    _scheduleReconnect();
   }
 
   Future<void> sendMessage(String chatId, String content) async {
@@ -256,16 +345,27 @@ class SignalRService {
     );
   }
 
+  /// Explicit teardown (logout / account deletion). Suppresses auto-reconnect;
+  /// a later [connect] re-enables it.
   void disconnect() {
-    _subscription?.cancel();
-    _channel?.sink.close();
-    _channel = null;
-    _subscription = null;
-    _connected = false;
-    _connectCompleter = null;
-    for (final c in _pending.values) {
-      c.completeError(Exception('Disconnected'));
+    _shouldReconnect = false;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _reconnectAttempt = 0;
+    _teardownSocket();
+  }
+
+  /// Reconnects immediately if the socket is down — used when the app returns
+  /// to the foreground, where waiting out the backoff would be user-visible.
+  Future<void> ensureConnected() async {
+    if (_connected) return;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _reconnectAttempt = 0;
+    try {
+      await connect();
+    } catch (_) {
+      _scheduleReconnect();
     }
-    _pending.clear();
   }
 }
