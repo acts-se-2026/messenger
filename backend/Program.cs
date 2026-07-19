@@ -53,11 +53,7 @@ if (useLocalStorage)
 }
 else
 {
-    var awsOptions = builder.Configuration.GetAWSOptions();
-    // Ignore any local endpoint that may leak in from configuration (e.g. AWS:ServiceURL
-    // pointing at MinIO), so the real AWS S3 endpoint is used in this mode.
-    awsOptions.DefaultClientConfig.ServiceURL = null;
-    builder.Services.AddDefaultAWSOptions(awsOptions);
+    builder.Services.AddDefaultAWSOptions(builder.Configuration.GetAWSOptions());
     builder.Services.AddAWSService<IAmazonS3>();
     builder.Services.AddKeyedSingleton<IAmazonS3>("presign", (sp, _) => sp.GetRequiredService<IAmazonS3>());
 }
