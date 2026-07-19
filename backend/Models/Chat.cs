@@ -9,7 +9,7 @@ public class Chat
 
     public DateTime CreationTime { get; set; } = DateTime.UtcNow;
 
-    public long NextMessageSeq { get; set; } = 0;
+    public long NextMessageSeq { get; set; } = 1;
 
     public long MembershipVersion { get; set; } = 1;
 
