@@ -17,10 +17,10 @@ services:
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_KEY}
       AWS_REGION: eu-central-1
-      AWS__ServiceURL: http://minio:9000
-      AWS__PublicServiceURL: http://10.0.2.2:9000
-      AWS__AccessKey: local_access_key
-      AWS__SecretKey: local_secret_key
+      AWS__ServiceURL: ${AWS_LOCAL_SERVICE_URL:-}
+      AWS__PublicServiceURL: ${AWS_LOCAL_PUBLIC_SERVICE_URL:-}
+      AWS__AccessKey: ${AWS_LOCAL_ACCESS_KEY:-}
+      AWS__SecretKey: ${AWS_LOCAL_SECRET_KEY:-}
     volumes:
       - ./data:/app/data
     depends_on:

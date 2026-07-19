@@ -22,13 +22,18 @@ var useLocalStorage = builder.Configuration.GetValue<bool>("USE_LOCAL_STORAGE");
 
 if (useLocalStorage)
 {
-    var localServiceUrl = builder.Configuration["AWS:ServiceURL"]
-                          ?? throw new InvalidOperationException("AWS:ServiceURL required when USE_LOCAL_STORAGE=true.");
+    var localServiceUrl = builder.Configuration["AWS:ServiceURL"];
+    if (string.IsNullOrWhiteSpace(localServiceUrl))
+        throw new InvalidOperationException("AWS:ServiceURL required when USE_LOCAL_STORAGE=true.");
 
-    var accessKey = builder.Configuration["AWS:AccessKey"]
-                    ?? throw new InvalidOperationException("AWS:AccessKey required when USE_LOCAL_STORAGE=true.");
-    var secretKey = builder.Configuration["AWS:SecretKey"]
-                    ?? throw new InvalidOperationException("AWS:SecretKey required when USE_LOCAL_STORAGE=true.");
+    var accessKey = builder.Configuration["AWS:AccessKey"];
+    if (string.IsNullOrWhiteSpace(accessKey))
+        throw new InvalidOperationException("AWS:AccessKey required when USE_LOCAL_STORAGE=true.");
+
+    var secretKey = builder.Configuration["AWS:SecretKey"];
+    if (string.IsNullOrWhiteSpace(secretKey))
+        throw new InvalidOperationException("AWS:SecretKey required when USE_LOCAL_STORAGE=true.");
+
     var region = builder.Configuration["AWS:Region"] ?? "us-east-1";
 
     AmazonS3Client BuildLocalClient(string serviceUrl) => new(accessKey, secretKey, new AmazonS3Config
@@ -41,12 +46,18 @@ if (useLocalStorage)
 
     builder.Services.AddSingleton<IAmazonS3>(BuildLocalClient(localServiceUrl));
 
-    var publicServiceUrl = builder.Configuration["AWS:PublicServiceURL"] ?? localServiceUrl;
+    var publicServiceUrl = builder.Configuration["AWS:PublicServiceURL"];
+    if (string.IsNullOrWhiteSpace(publicServiceUrl))
+        publicServiceUrl = localServiceUrl;
     builder.Services.AddKeyedSingleton<IAmazonS3>("presign", BuildLocalClient(publicServiceUrl));
 }
 else
 {
-    builder.Services.AddDefaultAWSOptions(builder.Configuration.GetAWSOptions());
+    var awsOptions = builder.Configuration.GetAWSOptions();
+    // Ignore any local endpoint that may leak in from configuration (e.g. AWS:ServiceURL
+    // pointing at MinIO), so the real AWS S3 endpoint is used in this mode.
+    awsOptions.DefaultClientConfig.ServiceURL = null;
+    builder.Services.AddDefaultAWSOptions(awsOptions);
     builder.Services.AddAWSService<IAmazonS3>();
     builder.Services.AddKeyedSingleton<IAmazonS3>("presign", (sp, _) => sp.GetRequiredService<IAmazonS3>());
 }
