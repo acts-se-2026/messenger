@@ -1,4 +1,4 @@
-# Messenger
+# Untitled Messenger
 
 A secure, end-to-end encrypted messenger consisting of two parts:
 
